@@ -672,7 +672,7 @@
     <string name="gallery_delete_album">Delete folder</string>
     <string name="gallery_delete_album_note">Its items are not deleted; they move out of the folder.</string>
     <string name="gallery_hide_album">Hide folder</string>
-    <string name="gallery_album_no_cache">Don't keep on phone</string>
+    <string name="gallery_album_no_cache">Don\'t keep on phone</string>
     <string name="gallery_album_cache">Keep on phone</string>
     <string name="msg_album_no_cache">Not kept on phone</string>
     <string name="msg_album_cache">Kept on phone again</string>
