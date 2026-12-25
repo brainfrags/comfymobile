@@ -21,16 +21,19 @@ Install: copy this folder into ComfyUI/custom_nodes/ and restart ComfyUI.
 """
 
 import asyncio
+import errno
 import hashlib
 import os
 import shutil
+import threading
+import time
 
 from aiohttp import web
 
 import folder_paths
 from server import PromptServer
 
-VERSION = 2  # 2: move_folder
+VERSION = 3  # 2: move_folder, 3: a file in use is never left behind as a copy
 MEDIA_EXTENSIONS = {
     ".png", ".jpg", ".jpeg", ".jfif", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".avif", ".heic",
     ".mp4", ".m4v", ".webm", ".mov", ".avi", ".mkv",
@@ -84,6 +87,45 @@ def _free_name(folder, name):
         candidate = f"{stem} ({n}){ext}"
         n += 1
     return candidate
+
+
+# One move at a time, so two requests can't pick the same free name
+_move_lock = threading.Lock()
+
+
+def _move_file(src, dst):
+    """
+    Move a file, or leave everything as it was and raise.
+
+    Windows can't rename a file that is being read (e.g. sent to the phone). shutil.move then
+    copies it and fails to delete the original, which leaves the image in both folders. So wait
+    until the file is free; copy only to another drive. Call from a worker thread: waiting on
+    the event loop would also stop the transfer that is waited for.
+    """
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            os.rename(src, dst)
+            return
+        except PermissionError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.2)
+        except OSError as e:
+            if e.errno != errno.EXDEV:
+                raise
+            break
+    # Other drive (linked folder)
+    shutil.copy2(src, dst)
+    while True:
+        try:
+            os.remove(src)
+            return
+        except OSError:
+            if time.monotonic() > deadline:
+                os.remove(dst)
+                raise
+            time.sleep(0.2)
 
 
 def _walk(base):
@@ -153,10 +195,14 @@ async def move_files(request):
         target = _resolve(base, body.get("to"))
     except ValueError as e:
         return web.json_response({"error": str(e)}, status=400)
-    os.makedirs(target, exist_ok=True)
+    result = await asyncio.get_running_loop().run_in_executor(None, _move_items, base, target, body.get("items", []))
+    return web.json_response(result)
 
+
+def _move_items(base, target, items):
+    os.makedirs(target, exist_ok=True)
     moved, failed = [], []
-    for item in body.get("items", []):
+    for item in items:
         dir_type = item.get("type", "output")
         rel = item.get("path", "")
         try:
@@ -167,12 +213,13 @@ async def move_files(request):
                 # Already there
                 moved.append({"type": dir_type, "from": rel, "path": _rel(base, src)})
                 continue
-            dst = os.path.join(target, _free_name(target, os.path.basename(src)))
-            shutil.move(src, dst)
+            with _move_lock:
+                dst = os.path.join(target, _free_name(target, os.path.basename(src)))
+                _move_file(src, dst)
             moved.append({"type": dir_type, "from": rel, "path": _rel(base, dst)})
         except Exception as e:
             failed.append({"type": dir_type, "from": rel, "error": str(e)})
-    return web.json_response({"moved": moved, "failed": failed})
+    return {"moved": moved, "failed": failed}
 
 
 # (path, size, mtime) -> hash, so checking again only reads new or changed files
@@ -259,8 +306,12 @@ def _move_tree(src_dir, dst_dir, base, moved):
                 target = os.path.join(dst_dir, _free_name(dst_dir, name))
             _move_tree(src, target, base, moved)
         else:
-            dst = os.path.join(dst_dir, _free_name(dst_dir, name))
-            shutil.move(src, dst)
+            with _move_lock:
+                dst = os.path.join(dst_dir, _free_name(dst_dir, name))
+                if os.path.islink(src):
+                    shutil.move(src, dst)
+                else:
+                    _move_file(src, dst)
             moved.append({"from": _rel(base, src), "path": _rel(base, dst)})
     try:
         os.rmdir(src_dir)
