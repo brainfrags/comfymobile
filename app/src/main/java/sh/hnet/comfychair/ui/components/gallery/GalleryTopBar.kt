@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Deselect
+import androidx.compose.material.icons.filled.DownloadForOffline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.GridView
@@ -77,7 +78,8 @@ class GalleryTopBarDialogs(
     val onEditAlbum: () -> Unit,
     val onDeleteForever: () -> Unit,
     val onEmptyTrash: () -> Unit,
-    val onSyncWithPc: () -> Unit
+    val onSyncWithPc: () -> Unit,
+    val onKeepAll: () -> Unit
 )
 
 /**
@@ -159,6 +161,14 @@ fun GalleryTopBar(
                                 dialogs.onSyncWithPc()
                             },
                             leadingIcon = { Icon(Icons.Default.Sync, contentDescription = null) }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.gallery_keep_all)) },
+                            onClick = {
+                                close()
+                                dialogs.onKeepAll()
+                            },
+                            leadingIcon = { Icon(Icons.Default.DownloadForOffline, contentDescription = null) }
                         )
                         // Clean up duplicates (output folder itself vs its folders); not in the trash
                         if (uiState.section != GallerySection.TRASH && uiState.canEditFiles) {

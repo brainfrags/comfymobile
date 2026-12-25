@@ -720,6 +720,12 @@
     <string name="msg_sync_pc_done">已与电脑一致</string>
     <string name="msg_sync_pc_failed">同步失败，请检查与电脑的连接</string>
     <string name="msg_sync_pc_needs_extension">请连接电脑（需安装 ComfyMobile 扩展）才能同步</string>
+    <string name="gallery_keep_all">在手机上保留全部图片</string>
+    <string name="gallery_keep_all_confirm">将所有图片下载到应用中，以便快速打开且无需电脑？这可能需要较长时间和大量存储空间。新图片也会保留。设为不在手机上保留的文件夹会跳过。</string>
+    <string name="gallery_keep_all_button">下载</string>
+    <string name="gallery_keep_progress">正在保存到手机：%1$d / %2$d</string>
+    <string name="msg_keep_all_started">正在下载全部图片</string>
+    <string name="msg_keep_all_needs_connection">请先连接电脑</string>
     <string name="gallery_clean_duplicates">清理重复图片</string>
     <string name="gallery_clean_duplicates_confirm">删除 output 文件夹根目录中也存在于其子文件夹里的 %d 张图片？子文件夹中的副本会保留。文件将从电脑上删除。</string>
     <string name="msg_no_duplicates">output 文件夹根目录与其子文件夹之间没有重复图片</string>

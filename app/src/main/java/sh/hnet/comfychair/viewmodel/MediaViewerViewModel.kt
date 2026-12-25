@@ -507,8 +507,11 @@ class MediaViewerViewModel : ViewModel() {
                 localCopy != null -> localCopy.readBytes()
                 // For items with server file info and a client, fetch from server
                 item.filename.isNotEmpty() && ConnectionManager.clientOrNull != null -> {
+                    // It may have been moved since the viewer was opened
+                    val file = GalleryRepository.getInstance()
+                        .locate(GalleryItem(item.promptId, item.filename, item.subfolder, item.type, item.isVideo))
                     kotlin.coroutines.suspendCoroutine { continuation ->
-                        ConnectionManager.clientOrNull!!.fetchRawBytes(item.filename, item.subfolder, item.type) { rawBytes, _ ->
+                        ConnectionManager.clientOrNull!!.fetchRawBytes(file.filename, file.subfolder, file.type) { rawBytes, _ ->
                             continuation.resumeWith(Result.success(rawBytes))
                         }
                     }

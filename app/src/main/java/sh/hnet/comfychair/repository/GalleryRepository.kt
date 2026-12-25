@@ -32,7 +32,9 @@ import sh.hnet.comfychair.storage.GalleryLibrary
 import sh.hnet.comfychair.storage.GalleryLibraryStore
 import sh.hnet.comfychair.storage.GalleryMetadataCache
 import sh.hnet.comfychair.storage.LocalGalleryStore
+import sh.hnet.comfychair.ui.components.GalleryThumbnailCache
 import sh.hnet.comfychair.util.DebugLogger
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 
 /**
@@ -52,6 +54,7 @@ class GalleryRepository private constructor() {
         private const val TAG = "GalleryRepo"
         private const val PERIODIC_REFRESH_INTERVAL_MS = 5 * 60 * 1000L // 5 minutes
         private const val STALE_AFTER_MS = 10 * 1000L
+        private const val REPLACED_AFTER_MS = 10 * 60 * 1000L
         /** Files whose date is asked from the server at the same time */
         private const val FILE_TIME_BATCH = 8
 
@@ -224,6 +227,7 @@ class GalleryRepository private constructor() {
             _isManualRefreshing.value = true
             // Clear thumbnail cache to force re-fetch
             MediaCache.clearForRefresh()
+            GalleryThumbnailCache.clear()
             val success = load(isRefresh = true)
             _isManualRefreshing.value = false
             onComplete(success)
@@ -266,6 +270,16 @@ class GalleryRepository private constructor() {
         MediaCache.clearForRefresh()
         val loaded = load(isRefresh = true, exact = true)
         val client = comfyUIClient
+        val context = applicationContext
+        val serverId = ConnectionManager.currentServerId
+        if (loaded && client != null && context != null && serverId != null) {
+            // Copies with another image's picture are downloaded again
+            if (LocalGalleryStore.removeWrongCopies(context, serverId, client, ::locate) > 0) {
+                MediaCache.clearForRefresh()
+                requestLocalSync()
+            }
+        }
+        GalleryThumbnailCache.clear()
         return when {
             client == null -> SyncResult.NEEDS_EXTENSION
             !loaded -> SyncResult.FAILED
@@ -303,14 +317,10 @@ class GalleryRepository private constructor() {
         val busy = if (isRefresh) _isRefreshing else _isLoading
         busy.value = true
         try {
-            val historyJson = withContext(Dispatchers.IO) {
-                suspendCancellableCoroutine<JSONObject?> { cont -> client.fetchAllHistory { cont.resume(it) } }
-            } ?: return false
+            val (historyJson, listing) = fetchFromPc(client) ?: return false
 
             if (context != null && serverId != null) ensureLibrary(context, serverId)
             val historyItems = HistoryParser.parse(historyJson)
-            // Listing first: it tells which files really exist (needed to read older saved data)
-            val listing = withContext(Dispatchers.IO) { client.listOutputFiles() }
             // Extension known but the listing failed this time: keep what is shown instead of
             // dropping every file that is only in the output folder (album folders) until next time
             if (listing == null && client.hasFileOps) return false
@@ -339,8 +349,14 @@ class GalleryRepository private constructor() {
             // The output folder is the truth (extension listing): an output item is shown only
             // while its file is really there, so a moved or deleted file never shows up twice
             val mirror = canMirror && listedIds != null
+            // The file at an image's path is much newer than the image: the image is gone and
+            // ComfyUI gave its name to another one
+            fun GalleryItem.isReplaced(): Boolean =
+                !isOutputFile && timestamp > 0 && libraryId !in library.moves &&
+                    (listing?.times?.get(path) ?: 0L) > timestamp + REPLACED_AFTER_MS
             fun GalleryItem.isOnPc(): Boolean =
-                type != "output" || listedIds == null || applyMove(this, library.moves).fileId in listedIds
+                type != "output" || listedIds == null ||
+                    (applyMove(this, library.moves).fileId in listedIds && !isReplaced())
 
             // Point history items at files moved by the app; items deleted for good are not
             // registered again (and not downloaded again)
@@ -383,9 +399,17 @@ class GalleryRepository private constructor() {
             // Everything else in the output folder (no generation info; that's fine)
             if (listing != null) {
                 synchronized(stateLock) { recentFileMoves.clear() }
+                // Kept on the device before: they come from the listing again
+                items = items.filter { !it.isOutputFile }
                 val known = items.mapTo(HashSet()) { applyMove(it, library.moves).fileId }
-                items = items + listing.files.mapNotNull { path ->
+                val files = listing.files.mapNotNull { path ->
                     GalleryItem.outputFile(path, fileTimes[path] ?: 0L).takeIf { it.fileId !in known }
+                }
+                items = items + files
+                if (context != null && serverId != null) {
+                    withContext(Dispatchers.IO) {
+                        LocalGalleryStore.registerFiles(context, serverId, files.filter { !it.isInTrashFolder }, complete = mirror)
+                    }
                 }
                 _serverFolders.value = listing.folders
                 if (listing.fileOps) startServerSync(client, listing.files)
@@ -440,6 +464,20 @@ class GalleryRepository private constructor() {
         return true
     }
 
+    /** Keep every image on the phone from now on, and download those that are missing. */
+    fun keepAllOnPhone() {
+        val context = applicationContext ?: return
+        AppSettings.setLocalKeepCount(context, AppSettings.LOCAL_KEEP_ALL)
+        // Lists every file on the PC first, then downloads
+        refresh()
+    }
+
+    class LocalSyncProgress(val done: Int, val total: Int)
+
+    /** Images being downloaded to the phone right now, or null */
+    private val _localSyncProgress = MutableStateFlow<LocalSyncProgress?>(null)
+    val localSyncProgress: StateFlow<LocalSyncProgress?> = _localSyncProgress.asStateFlow()
+
     /** Run the device copy sync now (e.g. after a folder's cache setting changed). */
     fun requestLocalSync() {
         val context = applicationContext ?: return
@@ -469,9 +507,13 @@ class GalleryRepository private constructor() {
             localSyncJob = scope.launch(Dispatchers.IO) {
                 while (true) {
                     try {
-                        LocalGalleryStore.syncDownloads(context, serverId, client, noCachePredicate())
+                        LocalGalleryStore.syncDownloads(context, serverId, client, noCachePredicate(), ::locate) { done, total ->
+                            _localSyncProgress.value = LocalSyncProgress(done, total)
+                        }
                     } catch (e: Exception) {
                         DebugLogger.w(TAG, "Local sync failed: ${e.message}")
+                    } finally {
+                        _localSyncProgress.value = null
                     }
                     synchronized(stateLock) {
                         if (!localSyncAgain) return@launch
@@ -641,6 +683,42 @@ class GalleryRepository private constructor() {
         _serverFolders.value = transform(_serverFolders.value)
     }
 
+    // Moves running on the PC, and moves done so far (see [fetchFromPc])
+    private val movesRunning = AtomicInteger()
+    private val movesDone = AtomicInteger()
+
+    private inline fun <T> whileMoving(move: () -> T): T {
+        movesRunning.incrementAndGet()
+        try {
+            return move()
+        } finally {
+            movesDone.incrementAndGet()
+            movesRunning.decrementAndGet()
+        }
+    }
+
+    /**
+     * The history and the files in the output folder (null if they could not be listed), read
+     * while no file was being moved. A listing from before a move showed the image at its old
+     * place too, or dropped it as gone.
+     * @return null if the server could not be reached
+     */
+    private suspend fun fetchFromPc(client: ComfyUIClient): Pair<JSONObject, ComfyUIClient.OutputListing?>? {
+        repeat(10) {
+            while (movesRunning.get() > 0) delay(100)
+            val moves = movesDone.get()
+            val history = withContext(Dispatchers.IO) {
+                suspendCancellableCoroutine<JSONObject?> { cont -> client.fetchAllHistory { cont.resume(it) } }
+            } ?: return null
+            val listing = withContext(Dispatchers.IO) { client.listOutputFiles() }
+            if (movesRunning.get() == 0 && movesDone.get() == moves) return history to listing
+        }
+        return null
+    }
+
+    /** [item] where its file is now: it may be from a list made before the file was moved. */
+    fun locate(item: GalleryItem): GalleryItem = synchronized(stateLock) { applyMove(item, _library.value.moves) }
+
     /** The item at the location the app moved its file to, if it was moved. */
     private fun applyMove(item: GalleryItem, moves: Map<String, String>): GalleryItem {
         val path = (if (item.isOutputFile) recentFileMoves[item.fileId] else moves[item.libraryId]) ?: return item
@@ -788,10 +866,10 @@ class GalleryRepository private constructor() {
      * Move files into [folder] on the PC and remember where they went.
      * @return The new path (relative to the output folder) of each item that was moved
      */
-    private suspend fun moveFiles(client: ComfyUIClient, toMove: List<GalleryItem>, folder: String): Map<GalleryItem, String> {
+    private suspend fun moveFiles(client: ComfyUIClient, toMove: List<GalleryItem>, folder: String): Map<GalleryItem, String> = whileMoving {
         // Files are only ever moved on the PC (ComfyMobile extension). Copying instead left the
         // original behind as a duplicate, so without the extension nothing is moved.
-        if (!client.hasFileOps) return emptyMap()
+        if (!client.hasFileOps) return@whileMoving emptyMap()
         val newPaths: Map<GalleryItem, String> = withContext(Dispatchers.IO) {
             val byKey = toMove.associateBy { "${it.type}/${it.path}" }
             val moved = client.moveOutputFiles(byKey.values.map { it.type to it.path }, folder) ?: emptyMap()
@@ -799,7 +877,7 @@ class GalleryRepository private constructor() {
         }
 
         recordMoves(newPaths)
-        return newPaths
+        newPaths
     }
 
     /** Result of [moveFolderFiles] */
@@ -817,19 +895,19 @@ class GalleryRepository private constructor() {
      * With the ComfyMobile extension 2+ the folder is moved on the PC with everything in it;
      * otherwise its images are moved one by one.
      */
-    suspend fun moveFolderFiles(from: String, to: String): FolderMove {
-        val client = fileOpsClient() ?: return itemsInFolder(from).size.let { FolderMove(asWhole = false, items = it, failed = it) }
+    suspend fun moveFolderFiles(from: String, to: String): FolderMove = whileMoving {
+        val client = fileOpsClient() ?: return@whileMoving itemsInFolder(from).size.let { FolderMove(asWhole = false, items = it, failed = it) }
         val moved = if (client.fileOpsVersion >= 2) {
             withContext(Dispatchers.IO) { client.moveOutputFolder(from, to) }
         } else null
         val items = itemsInFolder(from)
-        if (moved == null) return FolderMove(asWhole = false, items = items.size, failed = moveToFolder(items, to))
+        if (moved == null) return@whileMoving FolderMove(asWhole = false, items = items.size, failed = moveToFolder(items, to))
 
         val byPath = items.groupBy { it.fileId }
         recordMoves(
             moved.entries.flatMap { (old, new) -> byPath[GalleryItem.outputFileId(old)].orEmpty().map { it to new } }.toMap()
         )
-        return FolderMove(asWhole = true, items = items.size, failed = 0)
+        FolderMove(asWhole = true, items = items.size, failed = 0)
     }
 
     /**
@@ -845,10 +923,16 @@ class GalleryRepository private constructor() {
         }
         // Generated images: keyed by prompt + filename, so a new image that gets the old
         // filename is not sent here too
-        val historyMoves = newPaths.entries
-            .filter { (item, _) -> !item.isOutputFile }
-            .associate { (item, newPath) -> item.libraryId to newPath }
-        updateLibrary { lib -> lib.copy(moves = lib.moves + historyMoves) }
+        val moved = newPaths.entries.filter { (item, _) -> !item.isOutputFile }
+        updateLibrary { lib ->
+            // Moved before and renamed then: the history still knows the image by its first name
+            val earlier = lib.moves.entries.groupBy({ it.value }, { it.key })
+            val moves = moved.flatMap { (item, newPath) ->
+                val ids = earlier[item.path].orEmpty().filter { it.startsWith(item.historyIdPrefix) }
+                (ids + item.libraryId).map { it to newPath }
+            }
+            lib.copy(moves = lib.moves + moves)
+        }
     }
 
     // Duplicate cleanup

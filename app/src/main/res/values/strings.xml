@@ -750,6 +750,12 @@
     <string name="msg_sync_pc_done">Now the same as on the PC</string>
     <string name="msg_sync_pc_failed">Sync failed. Check the connection to the PC</string>
     <string name="msg_sync_pc_needs_extension">Connect to the PC (with the ComfyMobile extension) to sync</string>
+    <string name="gallery_keep_all">Keep all images on phone</string>
+    <string name="gallery_keep_all_confirm">Download every image into the app, so they open fast and without the PC? This can take a while and a lot of storage. New images are kept too. Folders set to not keep on phone are skipped.</string>
+    <string name="gallery_keep_all_button">Download</string>
+    <string name="gallery_keep_progress">Saving to phone: %1$d / %2$d</string>
+    <string name="msg_keep_all_started">Downloading all images</string>
+    <string name="msg_keep_all_needs_connection">Connect to the PC first</string>
     <string name="gallery_clean_duplicates">Clean up duplicates</string>
     <string name="gallery_clean_duplicates_confirm">Delete %d images in the output folder itself that are also in one of its folders? The copies in the folders are kept. This deletes the files on the PC.</string>
     <string name="msg_no_duplicates">No duplicates between the output folder itself and its folders</string>

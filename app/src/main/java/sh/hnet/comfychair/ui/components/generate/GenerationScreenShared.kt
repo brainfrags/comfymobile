@@ -201,6 +201,7 @@ fun openGalleryItemInViewer(context: Context, generationViewModel: GenerationVie
             hostname = generationViewModel.getHostname(),
             port = generationViewModel.getPort(),
             bitmap = null,
+            promptId = item.promptId,
             filename = item.filename,
             subfolder = item.subfolder,
             type = item.type

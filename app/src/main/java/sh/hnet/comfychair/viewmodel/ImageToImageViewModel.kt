@@ -1,5 +1,6 @@
 package sh.hnet.comfychair.viewmodel
 
+import sh.hnet.comfychair.gallery.GalleryItem
 import sh.hnet.comfychair.repository.GalleryRepository
 import android.content.Context
 import android.graphics.Bitmap
@@ -103,6 +104,8 @@ data class ImageToImageUiState(
 
     // Preview image file info (for metadata extraction)
     val previewImageFilename: String? = null,
+    /** Prompt that made the shown image */
+    val previewImagePromptId: String? = null,
     val previewImageSubfolder: String? = null,
     val previewImageType: String? = null,
 
@@ -1919,7 +1922,10 @@ class ImageToImageViewModel : BaseGenerationViewModel<ImageToImageUiState, Image
                     val subfolder = imageInfo.optString("subfolder", "")
                     val type = imageInfo.optString("type", "output")
 
-                    client.fetchImage(filename, subfolder, type) { bitmap, failureType ->
+                    // It may have been moved into its folder already
+                    val file = GalleryRepository.getInstance()
+                        .locate(GalleryItem(promptId, filename, subfolder, type, isVideo = false))
+                    client.fetchImage(file.filename, file.subfolder, file.type) { bitmap, failureType ->
                         _uiState.update { it.copy(isFetching = false) }
                         if (bitmap != null) {
                             // Store in cache (memory or disk based on mode)
@@ -1928,6 +1934,7 @@ class ImageToImageViewModel : BaseGenerationViewModel<ImageToImageUiState, Image
                             _uiState.value = _uiState.value.copy(
                                 previewImage = bitmap,
                                 previewImageFilename = filename,
+                                previewImagePromptId = promptId,
                                 previewImageSubfolder = subfolder,
                                 previewImageType = type,
                                 viewMode = ImageToImageViewMode.PREVIEW
@@ -1975,8 +1982,7 @@ class ImageToImageViewModel : BaseGenerationViewModel<ImageToImageUiState, Image
             GalleryRepository.getInstance().trashedItems.collect { trashed ->
                 val state = _uiState.value
                 val name = state.previewImageFilename ?: return@collect
-                val subfolder = state.previewImageSubfolder ?: ""
-                if (trashed.any { it.filename == name && it.subfolder == subfolder }) {
+                if (trashed.any { it.promptId == state.previewImagePromptId && it.filename == name }) {
                     MediaStateHolder.evict(MediaStateHolder.MediaKey.ItiPreview)
                     clearPreview()
                 }
@@ -1989,6 +1995,7 @@ class ImageToImageViewModel : BaseGenerationViewModel<ImageToImageUiState, Image
         _uiState.value = _uiState.value.copy(
             previewImage = null,
             previewImageFilename = null,
+            previewImagePromptId = null,
             previewImageSubfolder = null,
             previewImageType = null
         )
@@ -2023,6 +2030,7 @@ class ImageToImageViewModel : BaseGenerationViewModel<ImageToImageUiState, Image
                 // A live preview replaces the last image, so its file info no longer applies
                 _uiState.value = _uiState.value.copy(
                     previewImageFilename = null,
+                    previewImagePromptId = null,
                     previewImageSubfolder = null,
                     previewImageType = null
                 )

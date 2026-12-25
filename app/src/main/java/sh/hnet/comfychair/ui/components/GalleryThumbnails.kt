@@ -5,8 +5,11 @@ import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -31,6 +34,15 @@ object GalleryThumbnailCache {
 
     /** width / height per item; tiny and never evicted, so layouts don't jump on reload. */
     private val aspectRatios = ConcurrentHashMap<String, Float>()
+
+    /** Changes when thumbnails were dropped, so shown cells look theirs up again */
+    var version by mutableIntStateOf(0)
+        private set
+
+    fun clear() {
+        cache.evictAll()
+        version++
+    }
 
     fun get(key: String): Bitmap? = cache.get(key)
     fun aspectRatio(key: String): Float? = aspectRatios[key]
@@ -86,11 +98,12 @@ data class ThumbnailState(val bitmap: Bitmap?, val isLoading: Boolean)
 @Composable
 fun rememberGalleryThumbnail(item: GalleryItem, context: android.content.Context): ThumbnailState {
     val keyString = item.toCacheKey().keyString
-    val state = remember(keyString) {
+    val version = GalleryThumbnailCache.version
+    val state = remember(keyString, version) {
         val cached = GalleryThumbnailCache.get(keyString)
         mutableStateOf(ThumbnailState(cached, cached == null))
     }
-    LaunchedEffect(keyString) {
+    LaunchedEffect(keyString, version) {
         if (state.value.bitmap != null) return@LaunchedEffect
         repeat(3) { attempt ->
             val bmp = GalleryThumbnailCache.load(item, context)

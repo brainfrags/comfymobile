@@ -720,6 +720,12 @@
     <string name="msg_sync_pc_done">Ahora está igual que en el PC</string>
     <string name="msg_sync_pc_failed">Error al sincronizar. Comprueba la conexión con el PC</string>
     <string name="msg_sync_pc_needs_extension">Conéctate al PC (con la extensión ComfyMobile) para sincronizar</string>
+    <string name="gallery_keep_all">Guardar todas las imágenes en el teléfono</string>
+    <string name="gallery_keep_all_confirm">¿Descargar todas las imágenes en la aplicación para abrirlas rápido y sin el PC? Puede tardar y ocupar mucho espacio. Las nuevas también se guardan. Se omiten las carpetas que no se guardan en el teléfono.</string>
+    <string name="gallery_keep_all_button">Descargar</string>
+    <string name="gallery_keep_progress">Guardando en el teléfono: %1$d / %2$d</string>
+    <string name="msg_keep_all_started">Descargando todas las imágenes</string>
+    <string name="msg_keep_all_needs_connection">Conéctate primero al PC</string>
     <string name="gallery_clean_duplicates">Limpiar duplicados</string>
     <string name="gallery_clean_duplicates_confirm">¿Eliminar %d imágenes de la propia carpeta output que también están en una de sus carpetas? Se conservan las copias de las carpetas. Los archivos se eliminan del PC.</string>
     <string name="msg_no_duplicates">No hay duplicados entre la propia carpeta output y sus carpetas</string>

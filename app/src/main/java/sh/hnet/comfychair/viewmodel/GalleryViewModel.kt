@@ -97,6 +97,15 @@ class GalleryViewModel : ViewModel() {
         if (!repository.hasData()) repository.refresh()
     }
 
+    val localSyncProgress = repository.localSyncProgress
+
+    /** Keep every image on the phone (inside the app) and download the missing ones. */
+    fun keepAllOnPhone() {
+        val connected = repository.isConnected
+        if (connected) repository.keepAllOnPhone()
+        toast(if (connected) R.string.msg_keep_all_started else R.string.msg_keep_all_needs_connection)
+    }
+
     /** The gallery came to the front: pick up what changed on the PC. */
     fun onResume() = repository.refreshIfStale()
 

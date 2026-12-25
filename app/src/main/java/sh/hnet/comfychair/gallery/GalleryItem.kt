@@ -46,7 +46,11 @@ data class GalleryItem(
      * state), a file found only in the output folder by its path.
      */
     val libraryId: String
-        get() = if (isOutputFile) fileId else "$HISTORY_PREFIX${promptId}_$filename"
+        get() = if (isOutputFile) fileId else historyIdPrefix + filename
+
+    /** Start of the [libraryId] of every image of this prompt */
+    val historyIdPrefix: String
+        get() = "$HISTORY_PREFIX${promptId}_"
 
     /** The file is in output subfolder [folder] or below it. */
     fun isInFolder(folder: String): Boolean =
@@ -95,8 +99,9 @@ data class GalleryItem(
         fun outputFile(path: String, timestamp: Long = 0L): GalleryItem {
             val filename = path.substringAfterLast('/')
             return GalleryItem(
-                // Unique per file, and safe to use in cache file names (no '/')
-                promptId = OUTPUT_FILE_PREFIX + path.replace('/', ':'),
+                // Unique per file, and safe to use in cache file names (no '/'). With its date:
+                // ComfyUI reuses names, and a new file must not get the old one's cached picture
+                promptId = OUTPUT_FILE_PREFIX + path.replace('/', ':') + (if (timestamp > 0) "@$timestamp" else ""),
                 filename = filename,
                 subfolder = path.substringBeforeLast('/', ""),
                 type = "output",

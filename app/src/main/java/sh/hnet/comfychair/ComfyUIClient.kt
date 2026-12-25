@@ -892,6 +892,27 @@ class ComfyUIClient(
     }
 
     /**
+     * Size of a file on the server in bytes (HEAD request: nothing is downloaded). Blocking.
+     * @return null if it is unknown or the server could not be reached
+     */
+    fun fetchFileSize(filename: String, subfolder: String = "", type: String = "output"): Long? {
+        val url = getBaseUrl()?.let { "$it/view".toHttpUrlOrNull() }?.newBuilder()
+            ?.addQueryParameter("filename", filename)
+            ?.addQueryParameter("subfolder", subfolder)
+            ?.addQueryParameter("type", type)
+            ?.build() ?: return null
+        // "identity": the length of the file itself, not of a compressed response
+        val request = Request.Builder().url(url).head().header("Accept-Encoding", "identity").build()
+        return try {
+            httpClient.newCall(request).execute().use { response ->
+                if (response.isSuccessful) response.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0 } else null
+            }
+        } catch (e: IOException) {
+            null
+        }
+    }
+
+    /**
      * Fetch a generated video from the ComfyUI server
      * Downloads the video as raw bytes
      *

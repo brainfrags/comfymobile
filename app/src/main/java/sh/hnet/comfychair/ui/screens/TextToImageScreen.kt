@@ -135,6 +135,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sh.hnet.comfychair.cache.MediaCache
@@ -321,6 +322,7 @@ fun TextToImageScreen(
 
     // Which recent result is shown in the preview (null = latest generation)
     var selectedRecent by remember { mutableStateOf<GalleryItem?>(null) }
+    var recentJob by remember { mutableStateOf<Job?>(null) }
 
     fun generate(front: Boolean) {
         if (!textToImageViewModel.hasValidConfiguration()) return
@@ -330,6 +332,7 @@ fun TextToImageScreen(
             return
         }
         selectedRecent = null
+        textToImageViewModel.showLivePreview()
         generationViewModel.startGeneration(workflowJson, TextToImageViewModel.OWNER_ID, front = front) { success, promptId, errorMessage ->
             handleGenerationResult(context, success, promptId, errorMessage)
         }
@@ -341,11 +344,24 @@ fun TextToImageScreen(
             return
         }
         selectedRecent = item
-        scope.launch {
-            MediaCache.fetchImage(item.toCacheKey(), item.subfolder, item.type)?.let {
-                textToImageViewModel.showGalleryImage(it, item)
+        // Only the last one tapped: an earlier one that loads slower must not replace it
+        recentJob?.cancel()
+        recentJob = scope.launch {
+            val bitmap = MediaCache.fetchImage(item.toCacheKey(), item.subfolder, item.type)
+            if (selectedRecent != item) return@launch
+            if (bitmap != null) {
+                textToImageViewModel.showGalleryImage(bitmap, item)
+            } else {
+                selectedRecent = null
+                Toast.makeText(context, R.string.error_image_not_ready, Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    // A new result replaced the shown one: that one is no longer selected
+    LaunchedEffect(uiState.currentImagePromptId) {
+        val shown = uiState.currentImagePromptId ?: return@LaunchedEffect
+        if (selectedRecent != null && selectedRecent?.promptId != shown) selectedRecent = null
     }
 
     // A recent result deleted from the gallery must not stay selected
@@ -360,7 +376,10 @@ fun TextToImageScreen(
         scope.launch {
             val meta = withContext(Dispatchers.IO) {
                 val serverId = ConnectionManager.currentServerId
-                val item = selectedRecent
+                // By prompt: the file may have been moved, and its name given to another image
+                val item = selectedRecent ?: uiState.currentImagePromptId?.let { id ->
+                    GalleryRepository.getInstance().galleryItems.value.firstOrNull { it.promptId == id }
+                }
                 val json: String? = if (item != null) {
                     LocalGalleryStore.localFile(context, serverId, item.toCacheKey())
                         ?.let { PngMetadataExtractor.extractPromptMetadata(it.readBytes()) }
@@ -476,6 +495,7 @@ fun TextToImageScreen(
                     hostname = generationViewModel.getHostname(),
                     port = generationViewModel.getPort(),
                     bitmap = bitmap,
+                    promptId = if (live) null else selectedRecent?.promptId ?: uiState.currentImagePromptId,
                     filename = if (live) null else selectedRecent?.filename ?: uiState.currentImageFilename,
                     subfolder = if (live) null else selectedRecent?.subfolder ?: uiState.currentImageSubfolder,
                     type = selectedRecent?.type ?: uiState.currentImageType

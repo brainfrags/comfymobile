@@ -720,6 +720,12 @@
     <string name="msg_sync_pc_done">Teraz tak samo jak na komputerze</string>
     <string name="msg_sync_pc_failed">Synchronizacja nie powiodła się. Sprawdź połączenie z komputerem</string>
     <string name="msg_sync_pc_needs_extension">Połącz się z komputerem (z rozszerzeniem ComfyMobile), aby synchronizować</string>
+    <string name="gallery_keep_all">Trzymaj wszystkie obrazy na telefonie</string>
+    <string name="gallery_keep_all_confirm">Pobrać wszystkie obrazy do aplikacji, aby otwierały się szybko i bez komputera? Może to potrwać i zająć dużo miejsca. Nowe obrazy też będą zachowywane. Foldery nietrzymane na telefonie są pomijane.</string>
+    <string name="gallery_keep_all_button">Pobierz</string>
+    <string name="gallery_keep_progress">Zapisywanie na telefonie: %1$d / %2$d</string>
+    <string name="msg_keep_all_started">Pobieranie wszystkich obrazów</string>
+    <string name="msg_keep_all_needs_connection">Najpierw połącz się z komputerem</string>
     <string name="gallery_clean_duplicates">Usuń duplikaty</string>
     <string name="gallery_clean_duplicates_confirm">Usunąć obrazy z samego folderu output, które są też w jednym z jego folderów (%d)? Kopie w folderach zostaną zachowane. Pliki zostaną usunięte z komputera.</string>
     <string name="msg_no_duplicates">Brak duplikatów między samym folderem output a jego folderami</string>

@@ -312,6 +312,7 @@ fun ImageToImageScreen(
                             hostname = generationViewModel.getHostname(),
                             port = generationViewModel.getPort(),
                             bitmap = uiState.previewImage,
+                            promptId = if (isThisScreenExecuting) null else uiState.previewImagePromptId,
                             filename = if (isThisScreenExecuting) null else uiState.previewImageFilename,
                             subfolder = if (isThisScreenExecuting) null else uiState.previewImageSubfolder,
                             type = uiState.previewImageType

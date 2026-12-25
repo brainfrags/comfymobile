@@ -148,6 +148,8 @@ data class TextToImageUiState(
     val previewBitmap: Bitmap? = null,
 
     // Current image file info (for metadata extraction)
+    /** Prompt that made the shown image, null for a live preview */
+    val currentImagePromptId: String? = null,
     val currentImageFilename: String? = null,
     val currentImageSubfolder: String? = null,
     val currentImageType: String? = null,
@@ -646,8 +648,7 @@ class TextToImageViewModel : BaseGenerationViewModel<TextToImageUiState, TextToI
             GalleryRepository.getInstance().trashedItems.collect { trashed ->
                 val state = _uiState.value
                 val name = state.currentImageFilename ?: return@collect
-                val subfolder = state.currentImageSubfolder ?: ""
-                if (trashed.any { it.filename == name && it.subfolder == subfolder }) {
+                if (trashed.any { it.promptId == state.currentImagePromptId && it.filename == name }) {
                     MediaStateHolder.evict(MediaStateHolder.MediaKey.TtiPreview)
                     clearPreview()
                 }
@@ -655,15 +656,26 @@ class TextToImageViewModel : BaseGenerationViewModel<TextToImageUiState, TextToI
         }
     }
 
+    /** A recent result is shown: live previews of a running generation don't replace it */
+    private var showingRecent = false
+
     /** Show an image from the gallery (recent results) in the preview. */
     fun showGalleryImage(bitmap: Bitmap, item: GalleryItem) {
-        setCurrentImage(bitmap, item.filename, item.subfolder, item.type)
+        showingRecent = true
+        setCurrentImage(bitmap, item.promptId, item.filename, item.subfolder, item.type)
+    }
+
+    /** Show live previews again (a new generation was started). */
+    fun showLivePreview() {
+        showingRecent = false
     }
 
     fun clearPreview() {
         lastClearedForPromptId = null // Reset tracking when manually clearing
+        showingRecent = false
         _uiState.value = _uiState.value.copy(
             previewBitmap = null,
+            currentImagePromptId = null,
             currentImageFilename = null,
             currentImageSubfolder = null,
             currentImageType = null
@@ -673,9 +685,10 @@ class TextToImageViewModel : BaseGenerationViewModel<TextToImageUiState, TextToI
     /**
      * Update the current bitmap with file info for metadata extraction.
      */
-    private fun setCurrentImage(bitmap: Bitmap, filename: String, subfolder: String, type: String) {
+    private fun setCurrentImage(bitmap: Bitmap, promptId: String, filename: String, subfolder: String, type: String) {
         _uiState.value = _uiState.value.copy(
             previewBitmap = bitmap,
+            currentImagePromptId = promptId,
             currentImageFilename = filename,
             currentImageSubfolder = subfolder,
             currentImageType = type
@@ -699,8 +712,10 @@ class TextToImageViewModel : BaseGenerationViewModel<TextToImageUiState, TextToI
     private fun handleGenerationEvent(event: GenerationEvent) {
         when (event) {
             is GenerationEvent.PreviewImage -> {
+                if (showingRecent) return
                 // A live preview replaces the last image, so its file info no longer applies
                 _uiState.value = _uiState.value.copy(
+                    currentImagePromptId = null,
                     currentImageFilename = null,
                     currentImageSubfolder = null,
                     currentImageType = null
@@ -841,11 +856,15 @@ class TextToImageViewModel : BaseGenerationViewModel<TextToImageUiState, TextToI
                             val subfolder = imageInfo.optString("subfolder", "")
                             val type = imageInfo.optString("type", "output")
 
-                            client.fetchImage(filename, subfolder, type) { bitmap, failureType ->
+                            // It may have been moved into its folder already
+                            val file = GalleryRepository.getInstance()
+                                .locate(GalleryItem(promptId, filename, subfolder, type, isVideo = false))
+                            client.fetchImage(file.filename, file.subfolder, file.type) { bitmap, failureType ->
                                 viewModelScope.launch {
                                     _uiState.update { it.copy(isFetching = false) }
                                     if (bitmap != null) {
-                                        setCurrentImage(bitmap, filename, subfolder, type)
+                                        showingRecent = false
+                                        setCurrentImage(bitmap, promptId, filename, subfolder, type)
                                         onComplete(true)
                                     } else if (failureType == ConnectionFailure.STALLED) {
                                         applicationContext?.let { ctx ->

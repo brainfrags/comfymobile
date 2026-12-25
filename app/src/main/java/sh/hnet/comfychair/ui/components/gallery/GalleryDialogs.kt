@@ -37,7 +37,8 @@ fun ConfirmDeleteDialog(
     message: String,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
-    confirmLabel: String = stringResource(R.string.button_delete)
+    confirmLabel: String = stringResource(R.string.button_delete),
+    destructive: Boolean = true
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -45,7 +46,7 @@ fun ConfirmDeleteDialog(
         text = { Text(message) },
         confirmButton = {
             TextButton(onClick = onConfirm) {
-                Text(confirmLabel, color = MaterialTheme.colorScheme.error)
+                Text(confirmLabel, color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
             }
         },
         dismissButton = {

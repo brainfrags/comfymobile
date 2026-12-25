@@ -720,6 +720,12 @@
     <string name="msg_sync_pc_done">Maintenant identique au PC</string>
     <string name="msg_sync_pc_failed">Échec de la synchronisation. Vérifiez la connexion au PC</string>
     <string name="msg_sync_pc_needs_extension">Connectez-vous au PC (avec l\'extension ComfyMobile) pour synchroniser</string>
+    <string name="gallery_keep_all">Garder toutes les images sur le téléphone</string>
+    <string name="gallery_keep_all_confirm">Télécharger toutes les images dans l\'application pour les ouvrir vite et sans le PC ? Cela peut prendre du temps et beaucoup d\'espace. Les nouvelles sont gardées aussi. Les dossiers non gardés sur le téléphone sont ignorés.</string>
+    <string name="gallery_keep_all_button">Télécharger</string>
+    <string name="gallery_keep_progress">Enregistrement sur le téléphone : %1$d / %2$d</string>
+    <string name="msg_keep_all_started">Téléchargement de toutes les images</string>
+    <string name="msg_keep_all_needs_connection">Connectez-vous d\'abord au PC</string>
     <string name="gallery_clean_duplicates">Nettoyer les doublons</string>
     <string name="gallery_clean_duplicates_confirm">Supprimer %d images du dossier output lui-même qui sont aussi dans un de ses dossiers ? Les copies des dossiers sont conservées. Les fichiers sont supprimés du PC.</string>
     <string name="msg_no_duplicates">Aucun doublon entre le dossier output lui-même et ses dossiers</string>

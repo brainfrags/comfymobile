@@ -4,6 +4,10 @@ import android.content.ContentValues
 import android.content.Context
 import android.os.Environment
 import android.provider.MediaStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONArray
 import org.json.JSONObject
@@ -12,6 +16,7 @@ import sh.hnet.comfychair.cache.MediaCacheKey
 import sh.hnet.comfychair.util.DebugLogger
 import sh.hnet.comfychair.gallery.GalleryItem
 import java.io.File
+import java.security.MessageDigest
 import kotlin.coroutines.resume
 
 /**
@@ -27,6 +32,9 @@ object LocalGalleryStore {
     private const val TAG = "LocalGallery"
     private const val ROOT_DIR = "local_gallery"
     private const val INDEX_FILE = "index.json"
+    private const val INDEX_SAVE_INTERVAL_MS = 3000L
+    /** Stop keeping images when the phone has less than this left */
+    private const val MIN_FREE_SPACE = 500L * 1024 * 1024
 
     private class Entry(
         var item: GalleryItem,
@@ -50,7 +58,17 @@ object LocalGalleryStore {
 
     /** Where the device copy of the item with cache key string [keyString] is (or would be) kept. */
     private fun copyFile(context: Context, serverId: String, keyString: String) =
-        File(serverDir(context, serverId), safeName(keyString))
+        File(serverDir(context, serverId), if (keyString.startsWith("file:")) hashedName(keyString) else safeName(keyString))
+
+    /**
+     * Name for a file without a prompt id: its key is only a path, and [safeName] would give
+     * paths that differ in other characters (e.g. Korean folder names) the same name.
+     */
+    private fun hashedName(keyString: String): String {
+        val hash = MessageDigest.getInstance("SHA-256").digest(keyString.toByteArray())
+            .take(16).joinToString("") { "%02x".format(it) }
+        return "file_$hash.${safeName(keyString.substringAfterLast('.', ""))}"
+    }
 
     /** Local file for an item, or null if not stored on device. */
     fun localFile(context: Context, serverId: String?, key: MediaCacheKey): File? {
@@ -84,7 +102,7 @@ object LocalGalleryStore {
                 val time = o.optLong("time", 0L).takeIf { it > 0 }
                     ?: copyFile(context, serverId, key).takeIf { it.exists() }?.lastModified()
                     ?: 0L
-                map[key] = Entry(item, seq, o.optBoolean("downloaded"), o.optBoolean("savedToPhone"), time)
+                map[key] = Entry(item, seq, o.optBoolean("downloaded") || copyFile(context, serverId, key).exists(), o.optBoolean("savedToPhone"), time)
             }
         } catch (e: Exception) {
             DebugLogger.e(TAG, "Failed to load index: ${e.message}")
@@ -168,23 +186,83 @@ object LocalGalleryStore {
     }
 
     /**
+     * Register files found only in the output folder (no history), so they are kept on the
+     * device like the others.
+     * @param complete [files] is all of them: copies of other such files are removed
+     */
+    fun registerFiles(context: Context, serverId: String, files: List<GalleryItem>, complete: Boolean) {
+        synchronized(lock) {
+            val idx = index(context, serverId)
+            var changed = false
+            if (complete) {
+                val keys = files.mapTo(HashSet()) { it.key }
+                for (key in idx.values.filter { it.item.isOutputFile && it.item.key !in keys }.map { it.item.key }) {
+                    idx.remove(key)
+                    copyFile(context, serverId, key).delete()
+                    changed = true
+                }
+            }
+            var nextSeq = (idx.values.maxOfOrNull { it.seq } ?: 0L) + 1
+            for (item in files.asReversed()) {
+                if (item.key in idx) continue
+                idx[item.key] = Entry(item, nextSeq++, downloaded = false, savedToPhone = false, time = item.timestamp)
+                changed = true
+            }
+            if (changed) persist(context, serverId)
+        }
+    }
+
+    /**
+     * An image renamed when it was moved ("a.png" -> "a (1).png") has an entry under each name:
+     * keep only the one with its name now, with the copy that is already there. Call with [lock] held.
+     */
+    private fun mergeRenamed(context: Context, serverId: String, locate: (GalleryItem) -> GalleryItem) {
+        val idx = index(context, serverId)
+        val renamed = idx.values.mapNotNull { old ->
+            idx[locate(old.item).key]?.takeIf { it !== old }?.let { old to it }
+        }
+        if (renamed.isEmpty()) return
+        for ((old, new) in renamed) {
+            val file = copyFile(context, serverId, old.item.key)
+            if (old.downloaded && !new.downloaded && file.renameTo(copyFile(context, serverId, new.item.key))) {
+                new.downloaded = true
+            } else {
+                file.delete()
+            }
+            if (old.savedToPhone) new.savedToPhone = true
+            idx.remove(old.item.key)
+        }
+        persist(context, serverId)
+    }
+
+    /**
      * Keep the newest [AppSettings.getLocalKeepCount] items on the device: download those not
      * kept yet (and, if enabled, save them to the phone's Photos) and remove older copies.
      * Runs sequentially; safe to call repeatedly.
+     *
+     * @param noCache Items not to keep on the device (folders set to no cache)
+     * @param locate The item where its file is now (files are moved while this runs)
      */
     suspend fun syncDownloads(
         context: Context,
         serverId: String,
         client: ComfyUIClient,
-        /** Items not to keep on the device (folders set to no cache) */
-        noCache: (GalleryItem) -> Boolean = { false }
+        noCache: (GalleryItem) -> Boolean,
+        locate: (GalleryItem) -> GalleryItem,
+        onProgress: (done: Int, total: Int) -> Unit
     ) {
         val saveToPhone = AppSettings.isSaveToPhoneEnabled(context)
         val keepCount = AppSettings.getLocalKeepCount(context)
+        // Everything generated since it was turned on goes to Photos, also what is not kept on
+        // the device; files without history were not generated here
+        val since = if (saveToPhone) AppSettings.getSaveToPhoneSince(context) else Long.MAX_VALUE
+        fun Entry.wantsPhoto() = saveToPhone && !savedToPhone && !item.isOutputFile && time >= since
+
         val pending = synchronized(lock) {
+            mergeRenamed(context, serverId, locate)
             val all = index(context, serverId).values.sortedWith(compareByDescending<Entry> { it.time }.thenByDescending { it.seq })
             // Items of "don't keep on phone" folders are never kept (and don't count toward the limit)
-            val (excluded, newestFirst) = all.partition { noCache(it.item) }
+            val (excluded, newestFirst) = all.partition { noCache(locate(it.item)) }
             // Beyond the limit: free the space (the item stays in the gallery while it is on the PC)
             val tooOld = (newestFirst.drop(keepCount) + excluded).filter { it.downloaded }
             if (tooOld.isNotEmpty()) {
@@ -195,48 +273,96 @@ object LocalGalleryStore {
                 DebugLogger.i(TAG, "Removed ${tooOld.size} copies from the device (keeping $keepCount, ${excluded.size} in no-cache folders)")
                 persist(context, serverId)
             }
-            val kept = newestFirst.take(keepCount)
-                .filter { !it.downloaded || (saveToPhone && !it.savedToPhone) }
-            // Saving to Photos is not limited to the items kept on the device: everything
-            // generated since it was turned on goes there (fetched, not kept)
-            val since = if (saveToPhone) AppSettings.getSaveToPhoneSince(context) else Long.MAX_VALUE
-            val photosOnly = (newestFirst.drop(keepCount) + excluded)
-                .filter { saveToPhone && !it.savedToPhone && it.time >= since }
+            val kept = newestFirst.take(keepCount).filter { !it.downloaded || it.wantsPhoto() }
+            val photosOnly = (newestFirst.drop(keepCount) + excluded).filter { it.wantsPhoto() }
             kept.map { it to true } + photosOnly.map { it to false }
         }
         if (pending.isEmpty()) return
         DebugLogger.i(TAG, "Syncing ${pending.size} items (device copy / Photos)")
 
-        for ((entry, keepCopy) in pending) {
-            val item = entry.item
-            val file = copyFile(context, serverId, item.key)
-            val bytes: ByteArray = (if (entry.downloaded && file.exists()) {
-                try { file.readBytes() } catch (_: Exception) { null }
-            } else {
-                suspendCancellableCoroutine<ByteArray?> { cont ->
-                    client.fetchRawBytes(item.filename, item.subfolder, item.type) { b, _ -> cont.resume(b) }
-                }?.also { fetched ->
-                    if (!keepCopy) return@also
+        // The index is written now and then, not for every one of thousands of images
+        var savedAt = System.currentTimeMillis()
+        try {
+            for ((i, next) in pending.withIndex()) {
+                onProgress(i, pending.size)
+                val (entry, keepCopy) = next
+                if (keepCopy && context.filesDir.usableSpace < MIN_FREE_SPACE) {
+                    DebugLogger.w(TAG, "Phone storage almost full; stopped keeping images")
+                    break
+                }
+                // Removed meanwhile
+                if (synchronized(lock) { index(context, serverId)[entry.item.key] !== entry }) continue
+
+                val item = entry.item
+                val file = copyFile(context, serverId, item.key)
+                val hasCopy = entry.downloaded && file.exists()
+                val available: ByteArray? = if (hasCopy) {
+                    try { file.readBytes() } catch (_: Exception) { null }
+                } else {
+                    val at = locate(item)
+                    val fetched = suspendCancellableCoroutine<ByteArray?> { cont ->
+                        client.fetchRawBytes(at.filename, at.subfolder, at.type) { b, _ -> cont.resume(b) }
+                    }
+                    // Moved meanwhile: its old name may be another image's already
+                    fetched?.takeIf { locate(item) == at }
+                }
+                val bytes = available ?: continue  // Not available now; retry on next sync
+
+                if (keepCopy && !hasCopy) {
                     try {
-                        file.writeBytes(fetched)
+                        // Renamed when done: a copy that is there is always complete
+                        val tmp = File(file.parentFile, "download.tmp")
+                        tmp.writeBytes(bytes)
+                        if (tmp.renameTo(file)) entry.downloaded = true
                     } catch (e: Exception) {
                         DebugLogger.e(TAG, "Failed to write local copy: ${e.message}")
-                        return@also
-                    }
-                    synchronized(lock) {
-                        entry.downloaded = true
-                        persist(context, serverId)
                     }
                 }
-            }) ?: continue  // Not available now; retry on next sync
+                if (entry.wantsPhoto() && saveToPhotos(context, item, bytes)) entry.savedToPhone = true
 
-            if ((entry.downloaded || !keepCopy) && saveToPhone && !entry.savedToPhone && saveToPhotos(context, item, bytes)) {
-                synchronized(lock) {
-                    entry.savedToPhone = true
-                    persist(context, serverId)
+                if (System.currentTimeMillis() - savedAt > INDEX_SAVE_INTERVAL_MS) {
+                    synchronized(lock) { persist(context, serverId) }
+                    savedAt = System.currentTimeMillis()
                 }
             }
+        } finally {
+            synchronized(lock) { persist(context, serverId) }
         }
+    }
+
+    /**
+     * Compare the size of every copy with the file on the PC and remove those that differ
+     * (another image's picture, or changed on the PC); the next sync downloads them again.
+     * @return Number of copies removed
+     */
+    suspend fun removeWrongCopies(
+        context: Context,
+        serverId: String,
+        client: ComfyUIClient,
+        locate: (GalleryItem) -> GalleryItem
+    ): Int {
+        val copies = synchronized(lock) { index(context, serverId).values.filter { it.downloaded } }
+        val wrong = copies.chunked(8).flatMap { chunk ->
+            coroutineScope {
+                chunk.map { entry ->
+                    async(Dispatchers.IO) {
+                        val at = locate(entry.item)
+                        val size = client.fetchFileSize(at.filename, at.subfolder, at.type)
+                        entry.takeIf { size != null && size != copyFile(context, serverId, entry.item.key).length() }
+                    }
+                }.awaitAll().filterNotNull()
+            }
+        }
+        if (wrong.isEmpty()) return 0
+        DebugLogger.i(TAG, "Removed ${wrong.size} copies that differ from the PC")
+        synchronized(lock) {
+            wrong.forEach {
+                copyFile(context, serverId, it.item.key).delete()
+                it.downloaded = false
+            }
+            persist(context, serverId)
+        }
+        return wrong.size
     }
 
     private fun mimeFor(filename: String, isVideo: Boolean): String {

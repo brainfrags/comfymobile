@@ -124,6 +124,8 @@ fun GalleryScreen(
     var showEmptyTrashDialog by remember { mutableStateOf(false) }
     var showDeleteForeverDialog by remember { mutableStateOf(false) }
     var showSyncDialog by remember { mutableStateOf(false) }
+    var showKeepAllDialog by remember { mutableStateOf(false) }
+    val localSync by galleryViewModel.localSyncProgress.collectAsState()
 
     Column(modifier = modifier.fillMaxSize()) {
         GalleryTopBar(
@@ -135,7 +137,8 @@ fun GalleryScreen(
                 onEditAlbum = { editingAlbum = uiState.selectedAlbum },
                 onDeleteForever = { showDeleteForeverDialog = true },
                 onEmptyTrash = { showEmptyTrashDialog = true },
-                onSyncWithPc = { showSyncDialog = true }
+                onSyncWithPc = { showSyncDialog = true },
+                onKeepAll = { showKeepAllDialog = true }
             ),
             onNavigateToSettings = onNavigateToSettings,
             onLogout = onLogout
@@ -146,6 +149,20 @@ fun GalleryScreen(
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         } else {
             HorizontalDivider()
+        }
+
+        // Many images being downloaded to the phone (not shown for the few new ones)
+        localSync?.takeIf { it.total >= 10 }?.let { sync ->
+            Text(
+                text = stringResource(R.string.gallery_keep_progress, sync.done, sync.total),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+            )
+            LinearProgressIndicator(
+                progress = { sync.done.toFloat() / sync.total },
+                modifier = Modifier.fillMaxWidth()
+            )
         }
 
         // Move mode: how it works
@@ -291,6 +308,20 @@ fun GalleryScreen(
                 showSyncDialog = false
             },
             onDismiss = { showSyncDialog = false }
+        )
+    }
+
+    if (showKeepAllDialog) {
+        ConfirmDeleteDialog(
+            title = stringResource(R.string.gallery_keep_all),
+            message = stringResource(R.string.gallery_keep_all_confirm),
+            confirmLabel = stringResource(R.string.gallery_keep_all_button),
+            destructive = false,
+            onConfirm = {
+                galleryViewModel.keepAllOnPhone()
+                showKeepAllDialog = false
+            },
+            onDismiss = { showKeepAllDialog = false }
         )
     }
 

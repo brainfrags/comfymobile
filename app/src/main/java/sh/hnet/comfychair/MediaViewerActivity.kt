@@ -1,5 +1,6 @@
 package sh.hnet.comfychair
 
+import sh.hnet.comfychair.gallery.GalleryItem
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -131,12 +132,15 @@ class MediaViewerActivity : ComponentActivity() {
          * the gallery items follow it.
          *
          * @param bitmap The image currently shown in the preview (null for a gallery item)
+         * @param promptId The prompt that made it, null for a live preview. A name is not enough
+         *   to find it: ComfyUI gives the same name to the next image once a file was moved.
          */
         fun createPreviewIntent(
             context: Context,
             hostname: String,
             port: Int,
             bitmap: Bitmap?,
+            promptId: String?,
             filename: String?,
             subfolder: String?,
             type: String?
@@ -145,25 +149,30 @@ class MediaViewerActivity : ComponentActivity() {
             val items = GalleryRepository.getInstance().galleryItems.value
                 .distinctBy { it.key }
                 .map { MediaViewerItem(it.promptId, it.filename, it.subfolder, it.type, it.isVideo, it.index) }
-            val exact = if (filename.isNullOrEmpty()) -1 else items.indexOfFirst {
-                it.filename == filename && (subfolder == null || it.subfolder == subfolder)
-            }
-            // Not at that path any more (e.g. moved into the selected album folder after it was
-            // generated): the newest item with that name. Without this the preview was shown as
-            // an extra page in front of the same image.
-            val found = if (exact >= 0 || filename.isNullOrEmpty()) exact
-            else items.indexOfFirst { it.filename == filename }
-            if (found >= 0 || bitmap == null) {
+            val ofPrompt = items.indices.filter { items[it].promptId == promptId }
+            // Renamed when it was moved: the only image of that prompt is still the right one
+            val found = ofPrompt.firstOrNull { items[it].filename == filename } ?: ofPrompt.singleOrNull()
+            if (found != null) {
                 // Show the preview bitmap right away instead of waiting for the full image
-                // (only for an exact match: a same-named older file must not get this picture)
-                if (exact >= 0 && bitmap != null) {
+                if (bitmap != null) {
                     MediaCache.putBitmap(
-                        MediaCacheKey(items[exact].promptId, items[exact].filename),
+                        MediaCacheKey(items[found].promptId, items[found].filename),
                         bitmap,
                         PriorityLruCache.PRIORITY_CURRENT
                     )
                 }
-                return createGalleryIntent(context, hostname, port, items, found.coerceAtLeast(0))
+                return createGalleryIntent(context, hostname, port, items, found)
+            }
+            if (bitmap == null) {
+                // A gallery item that just left the list: still open that one, not another
+                val item = MediaViewerItem(
+                    promptId = promptId ?: "",
+                    filename = filename ?: "",
+                    subfolder = subfolder ?: "",
+                    type = type ?: "output",
+                    isVideo = GalleryItem.isVideoFile(filename ?: "")
+                )
+                return createGalleryIntent(context, hostname, port, listOf(item) + items, 0)
             }
 
             val preview = MediaViewerItem(

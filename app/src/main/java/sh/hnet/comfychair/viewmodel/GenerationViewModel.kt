@@ -1,5 +1,7 @@
 package sh.hnet.comfychair.viewmodel
 
+import sh.hnet.comfychair.repository.GalleryRepository
+import sh.hnet.comfychair.gallery.GalleryItem
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Handler
@@ -566,7 +568,10 @@ class GenerationViewModel : ViewModel() {
                             val subfolder = imageInfo.optString("subfolder", "")
                             val type = imageInfo.optString("type", "output")
 
-                            client.fetchImage(filename, subfolder, type) { bitmap, failureType ->
+                            // It may have been moved into its folder already
+                            val file = GalleryRepository.getInstance()
+                                .locate(GalleryItem(promptId, filename, subfolder, type, isVideo = false))
+                            client.fetchImage(file.filename, file.subfolder, file.type) { bitmap, failureType ->
                                 if (bitmap != null) {
                                     MediaStateHolder.putBitmap(mediaKey, bitmap, context)
                                     DebugLogger.i(TAG, "Immediate image fetch successful, stored to ${mediaKey::class.simpleName}")

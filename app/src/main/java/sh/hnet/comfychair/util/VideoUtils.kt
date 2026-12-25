@@ -1,5 +1,7 @@
 package sh.hnet.comfychair.util
 
+import sh.hnet.comfychair.repository.GalleryRepository
+import sh.hnet.comfychair.gallery.GalleryItem
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -77,7 +79,10 @@ object VideoUtils {
                     val type = videoInfo.optString("type", "output")
 
                     // Fetch video bytes
-                    client.fetchVideo(filename, subfolder, type) { videoBytes, failureType ->
+                    // It may have been moved into its folder already
+                    val file = GalleryRepository.getInstance()
+                        .locate(GalleryItem(promptId, filename, subfolder, type, isVideo = true))
+                    client.fetchVideo(file.filename, file.subfolder, file.type) { videoBytes, failureType ->
                         if (videoBytes == null) {
                             if (failureType == ConnectionFailure.STALLED) {
                                 mainHandler.post {

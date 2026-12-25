@@ -15,6 +15,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import sh.hnet.comfychair.ComfyUIClient
 import sh.hnet.comfychair.connection.ConnectionManager
+import sh.hnet.comfychair.gallery.GalleryItem
+import sh.hnet.comfychair.repository.GalleryRepository
 import sh.hnet.comfychair.storage.LocalGalleryStore
 import sh.hnet.comfychair.util.DebugLogger
 import java.io.File
@@ -667,20 +669,36 @@ object MediaCache {
         return thumbnail
     }
 
-    /** Download an image from the server (null if that failed). */
+    /**
+     * Download the file of [key] from where it is now. A new image is moved into its folder soon
+     * after it was generated, and ComfyUI then gives its old name to the next one: with an old
+     * path another image would be cached for this key. Null if it could not be downloaded.
+     */
+    private suspend fun <T : Any> downloadCurrent(
+        key: MediaCacheKey,
+        subfolder: String,
+        type: String,
+        fetch: (file: GalleryItem, done: (T?) -> Unit) -> Unit
+    ): T? {
+        val gallery = GalleryRepository.getInstance()
+        val item = GalleryItem(key.promptId, key.filename, subfolder, type, isVideo = false)
+        repeat(3) {
+            val file = gallery.locate(item)
+            val result = suspendCancellableCoroutine<T?> { continuation -> fetch(file) { continuation.resume(it) } }
+            // Moved meanwhile: this may be another image already
+            if (gallery.locate(item) == file) return result
+        }
+        return null
+    }
+
     private suspend fun downloadImage(client: ComfyUIClient, key: MediaCacheKey, subfolder: String, type: String): Bitmap? =
-        suspendCancellableCoroutine { continuation ->
-            client.fetchImage(key.filename, subfolder, type) { bmp, _ ->
-                continuation.resume(bmp)
-            }
+        downloadCurrent<Bitmap>(key, subfolder, type) { file, done ->
+            client.fetchImage(file.filename, file.subfolder, file.type) { bitmap, _ -> done(bitmap) }
         }
 
-    /** Download a video's bytes from the server (null if that failed). */
     private suspend fun downloadVideo(client: ComfyUIClient, key: MediaCacheKey, subfolder: String, type: String): ByteArray? =
-        suspendCancellableCoroutine { continuation ->
-            client.fetchVideo(key.filename, subfolder, type) { bytes, _ ->
-                continuation.resume(bytes)
-            }
+        downloadCurrent<ByteArray>(key, subfolder, type) { file, done ->
+            client.fetchVideo(file.filename, file.subfolder, file.type) { bytes, _ -> done(bytes) }
         }
 
     // Full-size image operations

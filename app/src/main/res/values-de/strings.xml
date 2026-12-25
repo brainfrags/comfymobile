@@ -718,6 +718,12 @@
     <string name="msg_sync_pc_done">Jetzt wie auf dem PC</string>
     <string name="msg_sync_pc_failed">Abgleich fehlgeschlagen. Verbindung zum PC prüfen</string>
     <string name="msg_sync_pc_needs_extension">Zum Abgleichen mit dem PC verbinden (mit der ComfyMobile-Erweiterung)</string>
+    <string name="gallery_keep_all">Alle Bilder auf dem Handy behalten</string>
+    <string name="gallery_keep_all_confirm">Alle Bilder in die App laden, damit sie schnell und ohne PC geöffnet werden? Das kann dauern und viel Speicher brauchen. Neue Bilder werden auch behalten. Ordner, die nicht auf dem Handy behalten werden, werden übersprungen.</string>
+    <string name="gallery_keep_all_button">Laden</string>
+    <string name="gallery_keep_progress">Auf dem Handy speichern: %1$d / %2$d</string>
+    <string name="msg_keep_all_started">Alle Bilder werden geladen</string>
+    <string name="msg_keep_all_needs_connection">Zuerst mit dem PC verbinden</string>
     <string name="gallery_clean_duplicates">Duplikate bereinigen</string>
     <string name="gallery_clean_duplicates_confirm">%d Bilder direkt im Output-Ordner löschen, die auch in einem seiner Ordner sind? Die Kopien in den Ordnern bleiben erhalten. Die Dateien werden auf dem PC gelöscht.</string>
     <string name="msg_no_duplicates">Keine Duplikate zwischen dem Output-Ordner selbst und seinen Ordnern</string>
