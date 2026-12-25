@@ -244,27 +244,12 @@ fun ApplicationSettingsScreen(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 // Prompt spell check toggle
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.label_prompt_spell_check),
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Text(
-                            text = stringResource(R.string.desc_prompt_spell_check),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = isPromptSpellCheckEnabled,
-                        onCheckedChange = { viewModel.setPromptSpellCheckEnabled(context, it) }
-                    )
-                }
+                SettingsSwitchRow(
+                    title = stringResource(R.string.label_prompt_spell_check),
+                    description = stringResource(R.string.desc_prompt_spell_check),
+                    checked = isPromptSpellCheckEnabled,
+                    onCheckedChange = { viewModel.setPromptSpellCheckEnabled(context, it) }
+                )
             }
         }
 
@@ -295,27 +280,12 @@ fun ApplicationSettingsScreen(
                 Spacer(modifier = Modifier.height(16.dp))
 
                 // Auto-connect toggle
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.label_auto_connect),
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Text(
-                            text = stringResource(R.string.desc_auto_connect),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = isAutoConnectEnabled,
-                        onCheckedChange = { viewModel.setAutoConnectEnabled(context, it) }
-                    )
-                }
+                SettingsSwitchRow(
+                    title = stringResource(R.string.label_auto_connect),
+                    description = stringResource(R.string.desc_auto_connect),
+                    checked = isAutoConnectEnabled,
+                    onCheckedChange = { viewModel.setAutoConnectEnabled(context, it) }
+                )
 
                 Spacer(modifier = Modifier.height(12.dp))
 
@@ -382,51 +352,54 @@ fun ApplicationSettingsScreen(
                 Spacer(modifier = Modifier.height(16.dp))
 
                 // Show live preview toggle
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.label_live_preview),
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Text(
-                            text = stringResource(R.string.desc_live_preview),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = isLivePreviewEnabled,
-                        onCheckedChange = { viewModel.setLivePreviewEnabled(context, it) }
-                    )
-                }
+                SettingsSwitchRow(
+                    title = stringResource(R.string.label_live_preview),
+                    description = stringResource(R.string.desc_live_preview),
+                    checked = isLivePreviewEnabled,
+                    onCheckedChange = { viewModel.setLivePreviewEnabled(context, it) }
+                )
 
                 Spacer(modifier = Modifier.height(12.dp))
 
                 // Save gallery outputs to phone Photos toggle
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                SettingsSwitchRow(
+                    title = stringResource(R.string.label_save_to_phone),
+                    description = stringResource(R.string.desc_save_to_phone),
+                    checked = isSaveToPhoneEnabled,
+                    onCheckedChange = { viewModel.setSaveToPhoneEnabled(context, it) }
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // How many of the newest images are kept on the phone (offline viewing)
+                run {
+                    // The last slider stop (one step past the max) is "all"
+                    val allStop = AppSettings.LOCAL_KEEP_COUNT_MAX + AppSettings.LOCAL_KEEP_COUNT_STEP
+                    var keepCount by remember {
+                        mutableIntStateOf(AppSettings.getLocalKeepCount(context).coerceAtMost(allStop))
+                    }
+                    Column(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = stringResource(R.string.label_save_to_phone),
+                            text = if (keepCount >= allStop) stringResource(R.string.label_local_keep_all)
+                            else stringResource(R.string.label_local_keep_count, keepCount),
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Text(
-                            text = stringResource(R.string.desc_save_to_phone),
+                            text = stringResource(R.string.desc_local_keep_count),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Slider(
+                            value = keepCount.toFloat(),
+                            onValueChange = {
+                                val step = AppSettings.LOCAL_KEEP_COUNT_STEP
+                                keepCount = (it / step).roundToInt() * step
+                            },
+                            onValueChangeFinished = { AppSettings.setLocalKeepCount(context, keepCount) },
+                            valueRange = AppSettings.LOCAL_KEEP_COUNT_MIN.toFloat()..allStop.toFloat(),
+                            steps = (allStop - AppSettings.LOCAL_KEEP_COUNT_MIN) / AppSettings.LOCAL_KEEP_COUNT_STEP - 1
+                        )
                     }
-                    Switch(
-                        checked = isSaveToPhoneEnabled,
-                        onCheckedChange = { viewModel.setSaveToPhoneEnabled(context, it) }
-                    )
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
@@ -452,27 +425,12 @@ fun ApplicationSettingsScreen(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 // Show built-in workflows toggle
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.label_show_built_in_workflows),
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Text(
-                            text = stringResource(R.string.desc_show_built_in_workflows),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = isShowBuiltInWorkflows,
-                        onCheckedChange = { viewModel.setShowBuiltInWorkflows(context, it) }
-                    )
-                }
+                SettingsSwitchRow(
+                    title = stringResource(R.string.label_show_built_in_workflows),
+                    description = stringResource(R.string.desc_show_built_in_workflows),
+                    checked = isShowBuiltInWorkflows,
+                    onCheckedChange = { viewModel.setShowBuiltInWorkflows(context, it) }
+                )
 
 
             }
@@ -752,27 +710,12 @@ fun ApplicationSettingsScreen(
                 Spacer(modifier = Modifier.height(16.dp))
 
                 // Enable toggle
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.label_debug_logging_enable),
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Text(
-                            text = stringResource(R.string.desc_debug_logging_enable),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = isDebugLoggingEnabled,
-                        onCheckedChange = { viewModel.setDebugLoggingEnabled(context, it) }
-                    )
-                }
+                SettingsSwitchRow(
+                    title = stringResource(R.string.label_debug_logging_enable),
+                    description = stringResource(R.string.desc_debug_logging_enable),
+                    checked = isDebugLoggingEnabled,
+                    onCheckedChange = { viewModel.setDebugLoggingEnabled(context, it) }
+                )
 
                 Spacer(modifier = Modifier.height(12.dp))
 
@@ -879,5 +822,36 @@ private data class StorageUsage(val keptBytes: Long, val keptCount: Int, val cac
             bytes >= 1L shl 20 -> "%.0f MB".format(bytes / (1L shl 20).toDouble())
             else -> "%.0f KB".format(bytes / 1024.0)
         }
+    }
+}
+
+/** Settings row: title and description on the left, a switch on the right. */
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    description: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange
+        )
     }
 }

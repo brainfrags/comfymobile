@@ -32,36 +32,13 @@ fun MaskPreview(
     maskPaths: List<MaskPathData>,
     modifier: Modifier = Modifier
 ) {
-    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
-
     // Calculate image rect for centerCrop scaling (fills the canvas, may crop image)
-    fun calculateImageRect(canvasWidth: Int, canvasHeight: Int, imageWidth: Int, imageHeight: Int): Rect {
-        if (imageWidth <= 0 || imageHeight <= 0 || canvasWidth <= 0 || canvasHeight <= 0) {
-            return Rect(0f, 0f, canvasWidth.toFloat(), canvasHeight.toFloat())
-        }
-
-        val canvasAspect = canvasWidth.toFloat() / canvasHeight
-        val imageAspect = imageWidth.toFloat() / imageHeight
-
-        return if (imageAspect > canvasAspect) {
-            // Image is wider - scale to fill height, crop sides
-            val scaledWidth = canvasHeight * imageAspect
-            val left = (canvasWidth - scaledWidth) / 2
-            Rect(left, 0f, left + scaledWidth, canvasHeight.toFloat())
-        } else {
-            // Image is taller - scale to fill width, crop top/bottom
-            val scaledHeight = canvasWidth / imageAspect
-            val top = (canvasHeight - scaledHeight) / 2
-            Rect(0f, top, canvasWidth.toFloat(), top + scaledHeight)
-        }
-    }
+    fun calculateImageRect(canvasWidth: Int, canvasHeight: Int, imageWidth: Int, imageHeight: Int): Rect =
+        calculateMaskImageRect(canvasWidth, canvasHeight, imageWidth, imageHeight, ImageScaleMode.CENTER_CROP)
 
     Canvas(
         modifier = modifier
             .clipToBounds()
-            .onSizeChanged { size ->
-                canvasSize = size
-            }
     ) {
         val imgRect = sourceImage?.let { img ->
             calculateImageRect(size.width.toInt(), size.height.toInt(), img.width, img.height)

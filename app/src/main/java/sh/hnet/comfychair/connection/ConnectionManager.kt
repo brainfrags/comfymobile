@@ -355,16 +355,6 @@ object ConnectionManager {
     }
 
     /**
-     * Reset reconnection attempt counter and state.
-     * Called when user chooses to retry connection from the connection alert dialog.
-     */
-    fun resetReconnectAttempts() {
-        DebugLogger.i(TAG, "Resetting reconnect attempts")
-        reconnectAttempts = 0
-        _webSocketState.value = WebSocketState.Disconnected
-    }
-
-    /**
      * Start a new reconnection session.
      * Cancels any pending auto-reconnect and returns a new session ID.
      * Call at the start of any reconnection entry point (manual retry, silent reconnect, or ensureConnection).
@@ -453,9 +443,7 @@ object ConnectionManager {
                     } else {
                         DebugLogger.i(TAG, "ensureConnection: opening WebSocket")
                         openWebSocket()
-                        val finalState = withTimeoutOrNull(10000L) {
-                            _webSocketState.first { it is WebSocketState.Connected || it is WebSocketState.Failed }
-                        }
+                        val finalState = awaitWebSocketOutcome()
                         _isConnecting.value = false
                         when (finalState) {
                             is WebSocketState.Connected -> {
@@ -518,9 +506,7 @@ object ConnectionManager {
                     openWebSocket()
 
                     // Wait for WebSocket to actually connect before clearing dialog
-                    val finalState = withTimeoutOrNull(10000L) {
-                        _webSocketState.first { it is WebSocketState.Connected || it is WebSocketState.Failed }
-                    }
+                    val finalState = awaitWebSocketOutcome()
 
                     _isReconnecting.value = false
                     if (finalState is WebSocketState.Connected) {
@@ -541,6 +527,11 @@ object ConnectionManager {
                 }
             }
         }
+    }
+
+    /** Wait up to 10 s for the WebSocket to become Connected or Failed; null on timeout. */
+    private suspend fun awaitWebSocketOutcome(): WebSocketState? = withTimeoutOrNull(10000L) {
+        _webSocketState.first { it is WebSocketState.Connected || it is WebSocketState.Failed }
     }
 
     /**

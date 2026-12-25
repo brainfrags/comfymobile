@@ -13,6 +13,7 @@ data class GenerationMetadata(
     val cfg: Double? = null,
     val sampler: String? = null,
     val scheduler: String? = null,
+    val denoise: Double? = null,
     val models: List<String> = emptyList(),
     val loras: List<LoraInfo> = emptyList(),
     val width: Int? = null,
@@ -60,6 +61,7 @@ object MetadataParser {
         var cfg: Double? = null
         var sampler: String? = null
         var scheduler: String? = null
+        var denoise: Double? = null
         val models = mutableListOf<String>()
         val loras = mutableListOf<LoraInfo>()
         var width: Int? = null
@@ -95,6 +97,7 @@ object MetadataParser {
                     cfg = inputs.optDouble("cfg", 0.0).takeIf { it > 0 }
                     sampler = inputs.optString("sampler_name", "").takeIf { it.isNotEmpty() }
                     scheduler = inputs.optString("scheduler", "").takeIf { it.isNotEmpty() }
+                    denoise = inputs.optDouble("denoise", Double.NaN).takeIf { !it.isNaN() }
 
                     // Record which nodes connect to positive/negative inputs (with output slot)
                     val positive = inputs.opt("positive")
@@ -189,6 +192,7 @@ object MetadataParser {
             cfg = cfg,
             sampler = sampler,
             scheduler = scheduler,
+            denoise = denoise,
             models = models,
             loras = loras,
             width = width,

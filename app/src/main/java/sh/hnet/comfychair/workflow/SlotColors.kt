@@ -125,16 +125,6 @@ object SlotColors {
     }
 
     /**
-     * Get color for a specific slot type.
-     * Returns null if the slot type is unknown.
-     */
-    fun getSlotColor(slotType: String?, isDarkTheme: Boolean): Color? {
-        if (slotType == null) return null
-        val colors = if (isDarkTheme) darkSlotColors else lightSlotColors
-        return colors[slotType.uppercase()]
-    }
-
-    /**
      * Get color pair for a node category.
      * Falls back to OTHER category color if not found.
      */

@@ -176,22 +176,18 @@ class MediaViewerViewModel : ViewModel() {
         initialIndex: Int,
         singleBitmap: Bitmap? = null,
         singleVideoUri: Uri? = null,
-        startSlideshow: Boolean = false,
         isTrash: Boolean = false
     ) {
         applicationContext = context.applicationContext
         this.isTrash = isTrash
 
-        val slideshow = startSlideshow && mode == ViewerMode.GALLERY && items.size > 1
         _uiState.value = MediaViewerUiState(
             mode = mode,
             items = items,
             currentIndex = initialIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0)),
             currentBitmap = singleBitmap,
             currentVideoUri = singleVideoUri,
-            isLoading = mode == ViewerMode.GALLERY && items.isNotEmpty(),
-            isSlideshowPlaying = slideshow,
-            isUiVisible = !slideshow
+            isLoading = mode == ViewerMode.GALLERY && items.isNotEmpty()
         )
 
         // For gallery mode, set up priorities and load current item
@@ -226,6 +222,21 @@ class MediaViewerViewModel : ViewModel() {
                 return@launch
             }
             ViewerHandoff.post(ViewerHandoff.Request.ReusePrompt(positive, metadata?.negativePrompt))
+            _events.emit(MediaViewerEvent.OpenGeneration)
+        }
+    }
+
+    /** Send the current picture's prompt and all its settings to Text to Image. */
+    fun reuseAll() {
+        val item = _uiState.value.currentItem ?: return
+        viewModelScope.launch {
+            val metadata = cachedMetadata[item.metadataKey()]?.metadata
+                ?: fetchMetadataForItem(item).also { cachedMetadata[item.metadataKey()] = MetadataHolder(it) }
+            if (metadata == null || metadata.positivePrompt.isNullOrBlank()) {
+                _events.emit(MediaViewerEvent.ShowToast(R.string.msg_no_generation_info))
+                return@launch
+            }
+            ViewerHandoff.post(ViewerHandoff.Request.ReuseAll(metadata))
             _events.emit(MediaViewerEvent.OpenGeneration)
         }
     }
@@ -480,6 +491,7 @@ class MediaViewerViewModel : ViewModel() {
         val context = applicationContext ?: return null
 
         return withContext(Dispatchers.IO) {
+            val localCopy = LocalGalleryStore.localFile(context, ConnectionManager.currentServerId, MediaCacheKey(item.promptId, item.filename))
             val bytes: ByteArray? = when {
                 // For SINGLE mode videos, try to read from local file first
                 state.mode == ViewerMode.SINGLE && item.isVideo && state.currentVideoUri != null -> {
@@ -492,9 +504,7 @@ class MediaViewerViewModel : ViewModel() {
                     }
                 }
                 // Permanent on-device copy
-                LocalGalleryStore.localFile(context, ConnectionManager.currentServerId, MediaCacheKey(item.promptId, item.filename)) != null -> {
-                    LocalGalleryStore.localFile(context, ConnectionManager.currentServerId, MediaCacheKey(item.promptId, item.filename))?.readBytes()
-                }
+                localCopy != null -> localCopy.readBytes()
                 // For items with server file info and a client, fetch from server
                 item.filename.isNotEmpty() && ConnectionManager.clientOrNull != null -> {
                     kotlin.coroutines.suspendCoroutine { continuation ->
@@ -572,6 +582,11 @@ class MediaViewerViewModel : ViewModel() {
         val repository = GalleryRepository.getInstance()
 
         viewModelScope.launch {
+            // Read-only while not connected to the PC with the ComfyMobile extension
+            if (!repository.canEditFiles.value) {
+                _events.emit(MediaViewerEvent.ShowToast(R.string.msg_gallery_needs_connection))
+                return@launch
+            }
             if (isTrash) {
                 repository.deletePermanently(listOf(galleryItem))
                 _events.emit(MediaViewerEvent.ShowToast(R.string.msg_history_item_deleted_success))

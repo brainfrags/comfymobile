@@ -22,7 +22,6 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import sh.hnet.comfychair.navigation.MainRoute
-import sh.hnet.comfychair.ui.components.MainNavigationBar
 import sh.hnet.comfychair.ui.screens.TextToImageScreen
 import sh.hnet.comfychair.ui.screens.ImageToImageScreen
 import sh.hnet.comfychair.ui.screens.TextToVideoScreen
@@ -67,7 +66,8 @@ fun MainNavHost(
     LaunchedEffect(Unit) {
         ViewerHandoff.pending.collect { request ->
             when (request) {
-                is ViewerHandoff.Request.ReusePrompt -> navActions.onSelectMode(MainRoute.TextToImage)
+                is ViewerHandoff.Request.ReusePrompt,
+                is ViewerHandoff.Request.ReuseAll -> navActions.onSelectMode(MainRoute.TextToImage)
                 is ViewerHandoff.Request.EditImage -> {
                     imageToImageViewModel.onSourceBitmapChange(context, request.bitmap)
                     ViewerHandoff.consume(request)

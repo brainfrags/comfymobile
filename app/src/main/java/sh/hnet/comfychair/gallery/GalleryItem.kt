@@ -20,9 +20,12 @@ data class GalleryItem(
     /** Create a cache key for this item */
     fun toCacheKey() = MediaCacheKey(promptId, filename)
 
-    /** Unique key in lists and selections (same as the cache key string) */
+    /**
+     * Unique key in lists and selections. It is the cache key string, which also names the
+     * item's files in MediaCache and LocalGalleryStore.
+     */
     val key: String
-        get() = "${promptId}_$filename"
+        get() = toCacheKey().keyString
 
     /** Path relative to its root folder ("a.png" or "sub/dir/a.png") */
     val path: String

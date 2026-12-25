@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import sh.hnet.comfychair.MediaViewerActivity
 import sh.hnet.comfychair.R
 import sh.hnet.comfychair.cache.ActiveView
@@ -68,6 +69,12 @@ fun GalleryScreen(
         galleryViewModel.reloadAlbums()
     }
 
+    // Opened, or back from another app or screen: files may have changed on the PC
+    LifecycleResumeEffect(Unit) {
+        galleryViewModel.onResume()
+        onPauseOrDispose { }
+    }
+
     LaunchedEffect(Unit) {
         galleryViewModel.events.collect { event ->
             when (event) {
@@ -82,14 +89,14 @@ fun GalleryScreen(
     }
 
     /**
-     * Open the media viewer at [key] (null = the last item, where the slideshow starts).
+     * Open the media viewer at [key].
      * The item is looked up by key in the latest list, so a refresh between the tap and
      * here can't open a different image.
      */
-    fun launchMediaViewer(key: String?, startSlideshow: Boolean = false) {
+    fun launchMediaViewer(key: String) {
         val state = galleryViewModel.uiState.value
         val items = state.items
-        val index = if (key == null) items.lastIndex else items.indexOfFirst { it.key == key }
+        val index = items.indexOfFirst { it.key == key }
         if (index !in items.indices) return
 
         MediaCache.setActiveView(ActiveView.MEDIA_VIEWER)
@@ -102,7 +109,6 @@ fun GalleryScreen(
             port = ConnectionManager.port,
             items = items.map { MediaViewerItem(it.promptId, it.filename, it.subfolder, it.type, it.isVideo, it.index) },
             initialIndex = index,
-            startSlideshow = startSlideshow,
             isTrash = state.section == GallerySection.TRASH
         )
         mediaViewerLauncher.launch(intent)
@@ -117,6 +123,7 @@ fun GalleryScreen(
     var deletingAlbum by remember { mutableStateOf<GalleryAlbum?>(null) }
     var showEmptyTrashDialog by remember { mutableStateOf(false) }
     var showDeleteForeverDialog by remember { mutableStateOf(false) }
+    var showSyncDialog by remember { mutableStateOf(false) }
 
     Column(modifier = modifier.fillMaxSize()) {
         GalleryTopBar(
@@ -127,9 +134,9 @@ fun GalleryScreen(
                 onAddToAlbum = { showAddToAlbumDialog = true },
                 onEditAlbum = { editingAlbum = uiState.selectedAlbum },
                 onDeleteForever = { showDeleteForeverDialog = true },
-                onEmptyTrash = { showEmptyTrashDialog = true }
+                onEmptyTrash = { showEmptyTrashDialog = true },
+                onSyncWithPc = { showSyncDialog = true }
             ),
-            onSlideshow = { launchMediaViewer(null, startSlideshow = true) },
             onNavigateToSettings = onNavigateToSettings,
             onLogout = onLogout
         )
@@ -141,8 +148,8 @@ fun GalleryScreen(
             HorizontalDivider()
         }
 
-        // Move mode: how it works, until an image is picked
-        if (uiState.isMoveMode && uiState.movingKey == null) {
+        // Move mode: how it works
+        if (uiState.isMoveMode) {
             Text(
                 text = stringResource(R.string.gallery_move_hint),
                 style = MaterialTheme.typography.bodyMedium,
@@ -166,13 +173,16 @@ fun GalleryScreen(
                 counts = uiState.albumCounts,
                 covers = uiState.albumCovers,
                 hiddenIds = uiState.hiddenAlbumIds,
+                noCacheIds = uiState.noCacheAlbumIds,
                 onOpen = galleryViewModel::selectAlbum,
                 onNewAlbum = { showNewAlbumDialog = true },
                 onReorderStart = galleryViewModel::beginAlbumReorder,
                 onMove = galleryViewModel::moveAlbum,
                 onRename = { renamingAlbum = it },
                 onToggleHidden = { galleryViewModel.setAlbumHidden(it.id, hidden = it.id !in uiState.hiddenAlbumIds) },
-                onDelete = { deletingAlbum = it }
+                onToggleNoCache = { galleryViewModel.setAlbumNoCache(it.id, noCache = it.id !in uiState.noCacheAlbumIds) },
+                onDelete = { deletingAlbum = it },
+                canEdit = uiState.canEditFiles
             )
         } else {
             GalleryGrid(
@@ -181,8 +191,7 @@ fun GalleryScreen(
                 onOpen = { key -> launchMediaViewer(key) },
                 onToggleSelection = galleryViewModel::toggleSelection,
                 onSelectionChange = galleryViewModel::setSelection,
-                onPick = galleryViewModel::pickForMove,
-                onMoveStep = galleryViewModel::moveStep,
+                onMoveItem = galleryViewModel::moveItem,
                 onRefresh = galleryViewModel::manualRefresh
             )
         }
@@ -269,6 +278,19 @@ fun GalleryScreen(
             message = stringResource(R.string.gallery_clean_duplicates_confirm, duplicates.size),
             onConfirm = galleryViewModel::deleteDuplicates,
             onDismiss = galleryViewModel::dismissDuplicates
+        )
+    }
+
+    if (showSyncDialog) {
+        ConfirmDeleteDialog(
+            title = stringResource(R.string.gallery_sync_pc),
+            message = stringResource(R.string.gallery_sync_pc_confirm),
+            confirmLabel = stringResource(R.string.gallery_sync_pc_button),
+            onConfirm = {
+                galleryViewModel.syncWithPc()
+                showSyncDialog = false
+            },
+            onDismiss = { showSyncDialog = false }
         )
     }
 

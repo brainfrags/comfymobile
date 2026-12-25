@@ -1,6 +1,7 @@
 package sh.hnet.comfychair.viewmodel
 
 import android.graphics.Bitmap
+import sh.hnet.comfychair.util.GenerationMetadata
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,6 +15,8 @@ object ViewerHandoff {
     sealed class Request {
         /** Put a picture's prompt back into Text to Image */
         data class ReusePrompt(val positive: String, val negative: String?) : Request()
+        /** Put a picture's prompt and every setting (models, LoRAs, seed, size...) back into Text to Image */
+        data class ReuseAll(val metadata: GenerationMetadata) : Request()
         /** Use a picture as the Image to Image source */
         data class EditImage(val bitmap: Bitmap) : Request()
     }

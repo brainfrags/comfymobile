@@ -54,6 +54,7 @@ class ComfyUIClient(
         private const val TAG = "API"
         private const val STALL_TIMEOUT_MS = 30_000L          // 30 seconds without progress = stalled
         private const val STALL_CHECK_INTERVAL_MS = 5_000L    // Check every 5 seconds
+        private val JSON_MEDIA_TYPE = "application/json".toMediaType()
     }
 
     // Auth interceptor for adding auth headers and detecting session expiry
@@ -192,15 +193,13 @@ class ComfyUIClient(
         val url = "$protocol://$hostname:$port/system_stats"
 
         // Create an HTTP GET request
-        val request = Request.Builder()
-            .url(url)
-            .get()
-            .build()
+        val request = getRequest(url)
 
         // Execute the request asynchronously (in background thread)
         // We use enqueue instead of execute to avoid blocking the UI thread
-        httpClient.newCall(request).enqueue(object : okhttp3.Callback {
-            override fun onFailure(call: okhttp3.Call, e: IOException) {
+        enqueue(
+            request,
+            onFail = { _, e ->
                 // Connection failed with this protocol
                 if (protocol == "https") {
                     // HTTPS failed, try HTTP as fallback
@@ -209,71 +208,68 @@ class ComfyUIClient(
                     // HTTP also failed - both protocols don't work
                     callback(false, "Connection failed: ${e.message}", CertificateIssue.NONE, ConnectionFailure.NETWORK)
                 }
-            }
-
-            override fun onResponse(call: okhttp3.Call, response: Response) {
-                response.use {
-                    if (response.isSuccessful) {
-                        // Validate this is actually a ComfyUI server by checking response content
-                        try {
-                            val body = response.body?.string() ?: "{}"
-                            val json = JSONObject(body)
-                            // ComfyUI's /system_stats returns a "system" object with "os" field
-                            val system = json.optJSONObject("system")
-                            if (system != null && system.has("os")) {
-                                // Valid ComfyUI server
-                                workingProtocol = protocol
-                                val certIssue = SelfSignedCertHelper.certificateIssue
-                                DebugLogger.i(TAG, "Connection successful (protocol: $protocol)")
-                                callback(true, null, certIssue, ConnectionFailure.NONE)
-                            } else {
-                                // Response doesn't match ComfyUI format
-                                DebugLogger.w(TAG, "Invalid response: not a ComfyUI server")
-                                if (protocol == "https") {
-                                    tryConnection("http", callback)
-                                } else {
-                                    callback(false, context?.getString(R.string.error_not_comfyui_server)
-                                        ?: "Not a ComfyUI server", CertificateIssue.NONE, ConnectionFailure.INVALID_SERVER)
-                                }
-                            }
-                        } catch (e: Exception) {
-                            // Response is not valid JSON - not a ComfyUI server
-                            DebugLogger.w(TAG, "Invalid response: ${e.message}")
+            },
+            handle = { _, response ->
+                if (response.isSuccessful) {
+                    // Validate this is actually a ComfyUI server by checking response content
+                    try {
+                        val body = response.body?.string() ?: "{}"
+                        val json = JSONObject(body)
+                        // ComfyUI's /system_stats returns a "system" object with "os" field
+                        val system = json.optJSONObject("system")
+                        if (system != null && system.has("os")) {
+                            // Valid ComfyUI server
+                            workingProtocol = protocol
+                            val certIssue = SelfSignedCertHelper.certificateIssue
+                            DebugLogger.i(TAG, "Connection successful (protocol: $protocol)")
+                            callback(true, null, certIssue, ConnectionFailure.NONE)
+                        } else {
+                            // Response doesn't match ComfyUI format
+                            DebugLogger.w(TAG, "Invalid response: not a ComfyUI server")
                             if (protocol == "https") {
                                 tryConnection("http", callback)
                             } else {
-                                callback(false, context?.getString(R.string.error_invalid_server_response)
-                                    ?: "Invalid server response", CertificateIssue.NONE, ConnectionFailure.INVALID_SERVER)
+                                callback(false, context?.getString(R.string.error_not_comfyui_server)
+                                    ?: "Not a ComfyUI server", CertificateIssue.NONE, ConnectionFailure.INVALID_SERVER)
                             }
                         }
-                    } else {
-                        // Got response but status code indicates error
-                        val code = response.code
-
-                        // Check for authentication errors - these should not fallback to HTTP
-                        // since authentication is protocol-independent
-                        if (code == 401 || code == 403) {
-                            workingProtocol = protocol  // Protocol works, auth doesn't
-                            DebugLogger.w(TAG, "Authentication failed (protocol: $protocol, code: $code)")
-                            callback(
-                                false,
-                                context?.getString(R.string.error_auth_unauthorized)
-                                    ?: "Authentication failed. Please check your credentials.",
-                                SelfSignedCertHelper.certificateIssue,
-                                ConnectionFailure.AUTHENTICATION
-                            )
-                        } else if (protocol == "https") {
-                            // Try HTTP as fallback for other errors
+                    } catch (e: Exception) {
+                        // Response is not valid JSON - not a ComfyUI server
+                        DebugLogger.w(TAG, "Invalid response: ${e.message}")
+                        if (protocol == "https") {
                             tryConnection("http", callback)
                         } else {
-                            // Both protocols failed
-                            DebugLogger.w(TAG, "Connection failed: server error $code")
-                            callback(false, "Server returned error: $code", CertificateIssue.NONE, ConnectionFailure.NETWORK)
+                            callback(false, context?.getString(R.string.error_invalid_server_response)
+                                ?: "Invalid server response", CertificateIssue.NONE, ConnectionFailure.INVALID_SERVER)
                         }
+                    }
+                } else {
+                    // Got response but status code indicates error
+                    val code = response.code
+
+                    // Check for authentication errors - these should not fallback to HTTP
+                    // since authentication is protocol-independent
+                    if (code == 401 || code == 403) {
+                        workingProtocol = protocol  // Protocol works, auth doesn't
+                        DebugLogger.w(TAG, "Authentication failed (protocol: $protocol, code: $code)")
+                        callback(
+                            false,
+                            context?.getString(R.string.error_auth_unauthorized)
+                                ?: "Authentication failed. Please check your credentials.",
+                            SelfSignedCertHelper.certificateIssue,
+                            ConnectionFailure.AUTHENTICATION
+                        )
+                    } else if (protocol == "https") {
+                        // Try HTTP as fallback for other errors
+                        tryConnection("http", callback)
+                    } else {
+                        // Both protocols failed
+                        DebugLogger.w(TAG, "Connection failed: server error $code")
+                        callback(false, "Server returned error: $code", CertificateIssue.NONE, ConnectionFailure.NETWORK)
                     }
                 }
             }
-        })
+        )
     }
 
     /**
@@ -366,6 +362,109 @@ class ComfyUIClient(
         return workingProtocol?.let { "$it://$hostname:$port" }
     }
 
+    /** GET request for [url]. */
+    private fun getRequest(url: String): Request = Request.Builder()
+        .url(url)
+        .get()
+        .build()
+
+    /** POST request for [url] with the JSON text [json] as body. */
+    private fun postJsonRequest(url: String, json: String): Request = Request.Builder()
+        .url(url)
+        .post(json.toRequestBody(JSON_MEDIA_TYPE))
+        .build()
+
+    /**
+     * Enqueue [call] asynchronously. [handle] runs inside `response.use`, so the response
+     * is always closed.
+     */
+    private fun enqueueCall(
+        call: okhttp3.Call,
+        onFail: (call: okhttp3.Call, e: IOException) -> Unit,
+        handle: (call: okhttp3.Call, response: Response) -> Unit
+    ) {
+        call.enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: IOException) {
+                onFail(call, e)
+            }
+
+            override fun onResponse(call: okhttp3.Call, response: Response) {
+                response.use { handle(call, it) }
+            }
+        })
+    }
+
+    /** Enqueue [request] on [client]; see [enqueueCall]. */
+    private fun enqueue(
+        request: Request,
+        client: OkHttpClient = httpClient,
+        onFail: (call: okhttp3.Call, e: IOException) -> Unit,
+        handle: (call: okhttp3.Call, response: Response) -> Unit
+    ) {
+        enqueueCall(client.newCall(request), onFail, handle)
+    }
+
+    /**
+     * GET [path] and parse the body as a JSON object.
+     * [callback] gets null if there is no connection, the request fails or the body is not JSON.
+     */
+    private fun fetchJsonObject(path: String, callback: (json: JSONObject?) -> Unit) {
+        val baseUrl = getBaseUrl() ?: run {
+            callback(null)
+            return
+        }
+
+        enqueue(
+            getRequest("$baseUrl$path"),
+            onFail = { _, _ -> callback(null) },
+            handle = { _, response ->
+                if (response.isSuccessful) {
+                    try {
+                        val json = JSONObject(response.body?.string() ?: "{}")
+                        callback(json)
+                    } catch (e: Exception) {
+                        callback(null)
+                    }
+                } else {
+                    callback(null)
+                }
+            }
+        )
+    }
+
+    /** POST [json] to [path]; [callback] gets whether the server answered with success. */
+    private fun postForSuccess(path: String, json: JSONObject, callback: (success: Boolean) -> Unit) {
+        val baseUrl = getBaseUrl() ?: run {
+            callback(false)
+            return
+        }
+
+        enqueue(
+            postJsonRequest("$baseUrl$path", json.toString()),
+            onFail = { _, _ -> callback(false) },
+            handle = { _, response -> callback(response.isSuccessful) }
+        )
+    }
+
+    /**
+     * Watchdog for a transfer: when [lastProgressTime] has not moved for STALL_TIMEOUT_MS,
+     * calls [onStall] and cancels [call]. Cancel the returned job when the transfer ends.
+     */
+    private fun startStallWatchdog(
+        call: okhttp3.Call,
+        lastProgressTime: () -> Long,
+        onStall: () -> Unit
+    ): Job = CoroutineScope(Dispatchers.IO).launch {
+        while (isActive) {
+            delay(STALL_CHECK_INTERVAL_MS)
+            if (System.currentTimeMillis() - lastProgressTime() > STALL_TIMEOUT_MS) {
+                onStall()
+                call.cancel()
+                break
+            }
+        }
+    }
+
     /**
      * Fetch all available node types from the ComfyUI server.
      * Uses the /object_info endpoint to get the complete node registry.
@@ -381,38 +480,33 @@ class ComfyUIClient(
 
         val url = "$baseUrl/object_info"
 
-        val request = Request.Builder()
-            .url(url)
-            .get()
-            .build()
+        val request = getRequest(url)
 
-        httpClient.newCall(request).enqueue(object : okhttp3.Callback {
-            override fun onFailure(call: okhttp3.Call, e: IOException) {
+        enqueue(
+            request,
+            onFail = { _, _ ->
                 callback(null)
-            }
-
-            override fun onResponse(call: okhttp3.Call, response: Response) {
-                response.use {
-                    if (response.isSuccessful) {
-                        try {
-                            val responseBody = response.body?.string() ?: "{}"
-                            val json = JSONObject(responseBody)
-                            // The keys of the object are the available node class_types
-                            val nodeTypes = mutableSetOf<String>()
-                            val keys = json.keys()
-                            while (keys.hasNext()) {
-                                nodeTypes.add(keys.next())
-                            }
-                            callback(nodeTypes)
-                        } catch (e: Exception) {
-                            callback(null)
+            },
+            handle = { _, response ->
+                if (response.isSuccessful) {
+                    try {
+                        val responseBody = response.body?.string() ?: "{}"
+                        val json = JSONObject(responseBody)
+                        // The keys of the object are the available node class_types
+                        val nodeTypes = mutableSetOf<String>()
+                        val keys = json.keys()
+                        while (keys.hasNext()) {
+                            nodeTypes.add(keys.next())
                         }
-                    } else {
+                        callback(nodeTypes)
+                    } catch (e: Exception) {
                         callback(null)
                     }
+                } else {
+                    callback(null)
                 }
             }
-        })
+        )
     }
 
     /**
@@ -431,355 +525,30 @@ class ComfyUIClient(
 
         val url = "$baseUrl/object_info"
 
-        val request = Request.Builder()
-            .url(url)
-            .get()
-            .build()
+        val request = getRequest(url)
 
-        httpClient.newCall(request).enqueue(object : okhttp3.Callback {
-            override fun onFailure(call: okhttp3.Call, e: IOException) {
+        enqueue(
+            request,
+            onFail = { _, e ->
                 DebugLogger.w(TAG, "Failed to fetch object_info: ${e.message}")
                 callback(null)
-            }
-
-            override fun onResponse(call: okhttp3.Call, response: Response) {
-                response.use {
-                    if (response.isSuccessful) {
-                        try {
-                            val responseBody = response.body?.string() ?: "{}"
-                            val json = JSONObject(responseBody)
-                            callback(json)
-                        } catch (e: Exception) {
-                            DebugLogger.w(TAG, "Failed to parse object_info: ${e.message}")
-                            callback(null)
-                        }
-                    } else {
-                        DebugLogger.w(TAG, "object_info request failed: ${response.code}")
+            },
+            handle = { _, response ->
+                if (response.isSuccessful) {
+                    try {
+                        val responseBody = response.body?.string() ?: "{}"
+                        val json = JSONObject(responseBody)
+                        callback(json)
+                    } catch (e: Exception) {
+                        DebugLogger.w(TAG, "Failed to parse object_info: ${e.message}")
                         callback(null)
                     }
+                } else {
+                    DebugLogger.w(TAG, "object_info request failed: ${response.code}")
+                    callback(null)
                 }
             }
-        })
-    }
-
-    /**
-     * Fetch available checkpoints from the ComfyUI server
-     * Retrieves the list of checkpoint models that can be used for generation
-     *
-     * @param callback Called with the result:
-     *                 - checkpoints: List of checkpoint filenames, or empty list on error
-     */
-    fun fetchCheckpoints(callback: (checkpoints: List<String>) -> Unit) {
-        DebugLogger.d(TAG, "Fetching checkpoints")
-        val baseUrl = getBaseUrl() ?: run {
-            DebugLogger.w(TAG, "Cannot fetch checkpoints: no connection")
-            callback(emptyList())
-            return
-        }
-
-        val url = "$baseUrl/object_info/CheckpointLoaderSimple"
-
-        val request = Request.Builder()
-            .url(url)
-            .get()
-            .build()
-
-        httpClient.newCall(request).enqueue(object : okhttp3.Callback {
-            override fun onFailure(call: okhttp3.Call, e: IOException) {
-                DebugLogger.w(TAG, "Failed to fetch checkpoints: ${e.message}")
-                callback(emptyList())
-            }
-
-            override fun onResponse(call: okhttp3.Call, response: Response) {
-                response.use {
-                    if (response.isSuccessful) {
-                        try {
-                            val responseBody = response.body?.string() ?: "{}"
-                            val json = JSONObject(responseBody)
-                            // First get the CheckpointLoaderSimple object
-                            val checkpointLoaderJson = json.optJSONObject("CheckpointLoaderSimple")
-                            val inputJson = checkpointLoaderJson?.optJSONObject("input")
-                            val requiredJson = inputJson?.optJSONObject("required")
-                            val ckptNameArray = requiredJson?.optJSONArray("ckpt_name")
-
-                            // The first element is the array of checkpoint names
-                            val optionsArray = ckptNameArray?.optJSONArray(0)
-
-                            val checkpoints = mutableListOf<String>()
-                            if (optionsArray != null) {
-                                for (i in 0 until optionsArray.length()) {
-                                    val checkpoint = optionsArray.getString(i)
-                                    checkpoints.add(checkpoint)
-                                }
-                            }
-                            DebugLogger.d(TAG, "Fetched ${checkpoints.size} checkpoints")
-                            callback(checkpoints)
-                        } catch (e: Exception) {
-                            DebugLogger.w(TAG, "Failed to parse checkpoints: ${e.message}")
-                            callback(emptyList())
-                        }
-                    } else {
-                        DebugLogger.w(TAG, "Checkpoint fetch failed: ${response.code}")
-                        callback(emptyList())
-                    }
-                }
-            }
-        })
-    }
-
-    /**
-     * Fetch available diffusion models (UNET) from the ComfyUI server
-     * Retrieves the list of diffusion models that can be used for generation
-     *
-     * @param callback Called with the result:
-     *                 - unets: List of UNET model filenames, or empty list on error
-     */
-    fun fetchUNETs(callback: (unets: List<String>) -> Unit) {
-        DebugLogger.d(TAG, "Fetching UNETs")
-        val baseUrl = getBaseUrl() ?: run {
-            callback(emptyList())
-            return
-        }
-
-        val url = "$baseUrl/object_info/UNETLoader"
-
-        val request = Request.Builder()
-            .url(url)
-            .get()
-            .build()
-
-        httpClient.newCall(request).enqueue(object : okhttp3.Callback {
-            override fun onFailure(call: okhttp3.Call, e: IOException) {
-                DebugLogger.w(TAG, "Failed to fetch UNETs: ${e.message}")
-                callback(emptyList())
-            }
-
-            override fun onResponse(call: okhttp3.Call, response: Response) {
-                response.use {
-                    if (response.isSuccessful) {
-                        try {
-                            val responseBody = response.body?.string() ?: "{}"
-                            val json = JSONObject(responseBody)
-                            // Get the UNETLoader object
-                            val unetLoaderJson = json.optJSONObject("UNETLoader")
-                            val inputJson = unetLoaderJson?.optJSONObject("input")
-                            val requiredJson = inputJson?.optJSONObject("required")
-                            val unetNameArray = requiredJson?.optJSONArray("unet_name")
-
-                            // The first element is the array of UNET model names
-                            val optionsArray = unetNameArray?.optJSONArray(0)
-
-                            val unets = mutableListOf<String>()
-                            if (optionsArray != null) {
-                                for (i in 0 until optionsArray.length()) {
-                                    val unet = optionsArray.getString(i)
-                                    unets.add(unet)
-                                }
-                            }
-                            DebugLogger.d(TAG, "Fetched ${unets.size} UNETs")
-                            callback(unets)
-                        } catch (e: Exception) {
-                            DebugLogger.w(TAG, "Failed to parse UNETs: ${e.message}")
-                            callback(emptyList())
-                        }
-                    } else {
-                        callback(emptyList())
-                    }
-                }
-            }
-        })
-    }
-
-    /**
-     * Fetch available VAE models from the ComfyUI server
-     * Retrieves the list of VAE models that can be used for generation
-     *
-     * @param callback Called with the result:
-     *                 - vaes: List of VAE model filenames, or empty list on error
-     */
-    fun fetchVAEs(callback: (vaes: List<String>) -> Unit) {
-        DebugLogger.d(TAG, "Fetching VAEs")
-        val baseUrl = getBaseUrl() ?: run {
-            callback(emptyList())
-            return
-        }
-
-        val url = "$baseUrl/object_info/VAELoader"
-
-        val request = Request.Builder()
-            .url(url)
-            .get()
-            .build()
-
-        httpClient.newCall(request).enqueue(object : okhttp3.Callback {
-            override fun onFailure(call: okhttp3.Call, e: IOException) {
-                DebugLogger.w(TAG, "Failed to fetch VAEs: ${e.message}")
-                callback(emptyList())
-            }
-
-            override fun onResponse(call: okhttp3.Call, response: Response) {
-                response.use {
-                    if (response.isSuccessful) {
-                        try {
-                            val responseBody = response.body?.string() ?: "{}"
-                            val json = JSONObject(responseBody)
-                            // Get the VAELoader object
-                            val vaeLoaderJson = json.optJSONObject("VAELoader")
-                            val inputJson = vaeLoaderJson?.optJSONObject("input")
-                            val requiredJson = inputJson?.optJSONObject("required")
-                            val vaeNameArray = requiredJson?.optJSONArray("vae_name")
-
-                            // The first element is the array of VAE model names
-                            val optionsArray = vaeNameArray?.optJSONArray(0)
-
-                            val vaes = mutableListOf<String>()
-                            if (optionsArray != null) {
-                                for (i in 0 until optionsArray.length()) {
-                                    val vae = optionsArray.getString(i)
-                                    vaes.add(vae)
-                                }
-                            }
-                            DebugLogger.d(TAG, "Fetched ${vaes.size} VAEs")
-                            callback(vaes)
-                        } catch (e: Exception) {
-                            DebugLogger.w(TAG, "Failed to parse VAEs: ${e.message}")
-                            callback(emptyList())
-                        }
-                    } else {
-                        DebugLogger.w(TAG, "VAE fetch failed: ${response.code}")
-                        callback(emptyList())
-                    }
-                }
-            }
-        })
-    }
-
-    /**
-     * Fetch available CLIP models from the ComfyUI server
-     * Retrieves the list of CLIP models that can be used for generation
-     *
-     * @param callback Called with the result:
-     *                 - clips: List of CLIP model filenames, or empty list on error
-     */
-    fun fetchCLIPs(callback: (clips: List<String>) -> Unit) {
-        DebugLogger.d(TAG, "Fetching CLIPs")
-        val baseUrl = getBaseUrl() ?: run {
-            callback(emptyList())
-            return
-        }
-
-        val url = "$baseUrl/object_info/CLIPLoader"
-
-        val request = Request.Builder()
-            .url(url)
-            .get()
-            .build()
-
-        httpClient.newCall(request).enqueue(object : okhttp3.Callback {
-            override fun onFailure(call: okhttp3.Call, e: IOException) {
-                DebugLogger.w(TAG, "Failed to fetch CLIPs: ${e.message}")
-                callback(emptyList())
-            }
-
-            override fun onResponse(call: okhttp3.Call, response: Response) {
-                response.use {
-                    if (response.isSuccessful) {
-                        try {
-                            val responseBody = response.body?.string() ?: "{}"
-                            val json = JSONObject(responseBody)
-                            // Get the CLIPLoader object
-                            val clipLoaderJson = json.optJSONObject("CLIPLoader")
-                            val inputJson = clipLoaderJson?.optJSONObject("input")
-                            val requiredJson = inputJson?.optJSONObject("required")
-                            val clipNameArray = requiredJson?.optJSONArray("clip_name")
-
-                            // The first element is the array of CLIP model names
-                            val optionsArray = clipNameArray?.optJSONArray(0)
-
-                            val clips = mutableListOf<String>()
-                            if (optionsArray != null) {
-                                for (i in 0 until optionsArray.length()) {
-                                    val clip = optionsArray.getString(i)
-                                    clips.add(clip)
-                                }
-                            }
-                            DebugLogger.d(TAG, "Fetched ${clips.size} CLIPs")
-                            callback(clips)
-                        } catch (e: Exception) {
-                            DebugLogger.w(TAG, "Failed to parse CLIPs: ${e.message}")
-                            callback(emptyList())
-                        }
-                    } else {
-                        DebugLogger.w(TAG, "CLIP fetch failed: ${response.code}")
-                        callback(emptyList())
-                    }
-                }
-            }
-        })
-    }
-
-    /**
-     * Fetch available LoRA models from the ComfyUI server
-     * Retrieves the list of LoRA models that can be used for generation
-     *
-     * @param callback Called with the result:
-     *                 - loras: List of LoRA model filenames, or empty list on error
-     */
-    fun fetchLoRAs(callback: (loras: List<String>) -> Unit) {
-        DebugLogger.d(TAG, "Fetching LoRAs")
-        val baseUrl = getBaseUrl() ?: run {
-            callback(emptyList())
-            return
-        }
-
-        val url = "$baseUrl/object_info/LoraLoaderModelOnly"
-
-        val request = Request.Builder()
-            .url(url)
-            .get()
-            .build()
-
-        httpClient.newCall(request).enqueue(object : okhttp3.Callback {
-            override fun onFailure(call: okhttp3.Call, e: IOException) {
-                DebugLogger.w(TAG, "Failed to fetch LoRAs: ${e.message}")
-                callback(emptyList())
-            }
-
-            override fun onResponse(call: okhttp3.Call, response: Response) {
-                response.use {
-                    if (response.isSuccessful) {
-                        try {
-                            val responseBody = response.body?.string() ?: "{}"
-                            val json = JSONObject(responseBody)
-                            // Get the LoraLoaderModelOnly object
-                            val loraLoaderJson = json.optJSONObject("LoraLoaderModelOnly")
-                            val inputJson = loraLoaderJson?.optJSONObject("input")
-                            val requiredJson = inputJson?.optJSONObject("required")
-                            val loraNameArray = requiredJson?.optJSONArray("lora_name")
-
-                            // The first element is the array of LoRA model names
-                            val optionsArray = loraNameArray?.optJSONArray(0)
-
-                            val loras = mutableListOf<String>()
-                            if (optionsArray != null) {
-                                for (i in 0 until optionsArray.length()) {
-                                    val lora = optionsArray.getString(i)
-                                    loras.add(lora)
-                                }
-                            }
-                            DebugLogger.d(TAG, "Fetched ${loras.size} LoRAs")
-                            callback(loras)
-                        } catch (e: Exception) {
-                            DebugLogger.w(TAG, "Failed to parse LoRAs: ${e.message}")
-                            callback(emptyList())
-                        }
-                    } else {
-                        DebugLogger.w(TAG, "LoRA fetch failed: ${response.code}")
-                        callback(emptyList())
-                    }
-                }
-            }
-        })
+        )
     }
 
     /**
@@ -821,55 +590,47 @@ class ComfyUIClient(
             }
         }
 
-        val requestBody = promptRequest.toString()
-            .toRequestBody("application/json".toMediaType())
+        val request = postJsonRequest(url, promptRequest.toString())
 
-        val request = Request.Builder()
-            .url(url)
-            .post(requestBody)
-            .build()
-
-        httpClient.newCall(request).enqueue(object : okhttp3.Callback {
-            override fun onFailure(call: okhttp3.Call, e: IOException) {
+        enqueue(
+            request,
+            onFail = { _, e ->
                 DebugLogger.e(TAG, "Submit failed: ${e.message}")
                 callback(false, null, "Failed to submit prompt: ${e.message}", ConnectionFailure.NETWORK)
-            }
-
-            override fun onResponse(call: okhttp3.Call, response: Response) {
-                response.use {
-                    val responseBody = response.body?.string() ?: ""
-                    if (response.isSuccessful) {
-                        try {
-                            val json = JSONObject(responseBody)
-                            val promptId = json.optString("prompt_id")
-                            DebugLogger.i(TAG, "Prompt submitted (promptId: ${Obfuscator.promptId(promptId)})")
-                            callback(true, promptId, null, ConnectionFailure.NONE)
-                        } catch (e: Exception) {
-                            DebugLogger.e(TAG, "Failed to parse submit response: ${e.message}")
-                            callback(false, null, "Failed to parse response: ${e.message}", ConnectionFailure.NETWORK)
-                        }
+            },
+            handle = { _, response ->
+                val responseBody = response.body?.string() ?: ""
+                if (response.isSuccessful) {
+                    try {
+                        val json = JSONObject(responseBody)
+                        val promptId = json.optString("prompt_id")
+                        DebugLogger.i(TAG, "Prompt submitted (promptId: ${Obfuscator.promptId(promptId)})")
+                        callback(true, promptId, null, ConnectionFailure.NONE)
+                    } catch (e: Exception) {
+                        DebugLogger.e(TAG, "Failed to parse submit response: ${e.message}")
+                        callback(false, null, "Failed to parse response: ${e.message}", ConnectionFailure.NETWORK)
+                    }
+                } else {
+                    // Handle authentication errors with clean messages (avoid raw HTML)
+                    if (response.code == 401 || response.code == 403) {
+                        DebugLogger.e(TAG, "Authentication error ${response.code}")
+                        callback(false, null, context?.getString(R.string.error_auth_unauthorized)
+                            ?: "Authentication failed", ConnectionFailure.AUTHENTICATION)
                     } else {
-                        // Handle authentication errors with clean messages (avoid raw HTML)
-                        if (response.code == 401 || response.code == 403) {
-                            DebugLogger.e(TAG, "Authentication error ${response.code}")
-                            callback(false, null, context?.getString(R.string.error_auth_unauthorized)
-                                ?: "Authentication failed", ConnectionFailure.AUTHENTICATION)
-                        } else {
-                            // Try to extract error details from response body
-                            val errorDetail = try {
-                                val errorJson = JSONObject(responseBody)
-                                errorJson.optString("error", "") +
-                                    (errorJson.optJSONObject("node_errors")?.toString() ?: "")
-                            } catch (e: Exception) {
-                                responseBody.take(500) // Truncate long responses
-                            }
-                            DebugLogger.e(TAG, "Server error ${response.code}")
-                            callback(false, null, "Server error ${response.code}: $errorDetail", ConnectionFailure.NETWORK)
+                        // Try to extract error details from response body
+                        val errorDetail = try {
+                            val errorJson = JSONObject(responseBody)
+                            errorJson.optString("error", "") +
+                                (errorJson.optJSONObject("node_errors")?.toString() ?: "")
+                        } catch (e: Exception) {
+                            responseBody.take(500) // Truncate long responses
                         }
+                        DebugLogger.e(TAG, "Server error ${response.code}")
+                        callback(false, null, "Server error ${response.code}: $errorDetail", ConnectionFailure.NETWORK)
                     }
                 }
             }
-        })
+        )
     }
 
     /**
@@ -880,39 +641,7 @@ class ComfyUIClient(
      *                 - historyJson: The full history JSON object with all prompts, or null on error
      */
     fun fetchAllHistory(callback: (historyJson: JSONObject?) -> Unit) {
-        val baseUrl = getBaseUrl() ?: run {
-            callback(null)
-            return
-        }
-
-        val url = "$baseUrl/history"
-
-        val request = Request.Builder()
-            .url(url)
-            .get()
-            .build()
-
-        httpClient.newCall(request).enqueue(object : okhttp3.Callback {
-            override fun onFailure(call: okhttp3.Call, e: IOException) {
-                callback(null)
-            }
-
-            override fun onResponse(call: okhttp3.Call, response: Response) {
-                response.use {
-                    if (response.isSuccessful) {
-                        try {
-                            val body = response.body?.string() ?: "{}"
-                            val historyJson = JSONObject(body)
-                            callback(historyJson)
-                        } catch (e: Exception) {
-                            callback(null)
-                        }
-                    } else {
-                        callback(null)
-                    }
-                }
-            }
-        })
+        fetchJsonObject("/history", callback)
     }
 
     /**
@@ -927,35 +656,30 @@ class ComfyUIClient(
             callback(null)
             return
         }
-        val request = Request.Builder()
-            .url("$baseUrl/api/userdata?dir=workflows&recurse=true&split=false&full_info=false")
-            .get()
-            .build()
+        val request = getRequest("$baseUrl/api/userdata?dir=workflows&recurse=true&split=false&full_info=false")
 
-        httpClient.newCall(request).enqueue(object : okhttp3.Callback {
-            override fun onFailure(call: okhttp3.Call, e: IOException) {
+        enqueue(
+            request,
+            onFail = { _, _ ->
                 callback(null)
-            }
-
-            override fun onResponse(call: okhttp3.Call, response: Response) {
-                response.use {
-                    when {
-                        // No workflows folder yet
-                        response.code == 404 -> callback(emptyList())
-                        !response.isSuccessful -> callback(null)
-                        else -> try {
-                            val arr = org.json.JSONArray(response.body?.string() ?: "[]")
-                            val paths = (0 until arr.length())
-                                .mapNotNull { arr.optString(it).takeIf { p -> p.endsWith(".json", ignoreCase = true) } }
-                                .sortedBy { it.lowercase() }
-                            callback(paths)
-                        } catch (e: Exception) {
-                            callback(null)
-                        }
+            },
+            handle = { _, response ->
+                when {
+                    // No workflows folder yet
+                    response.code == 404 -> callback(emptyList())
+                    !response.isSuccessful -> callback(null)
+                    else -> try {
+                        val arr = org.json.JSONArray(response.body?.string() ?: "[]")
+                        val paths = (0 until arr.length())
+                            .mapNotNull { arr.optString(it).takeIf { p -> p.endsWith(".json", ignoreCase = true) } }
+                            .sortedBy { it.lowercase() }
+                        callback(paths)
+                    } catch (e: Exception) {
+                        callback(null)
                     }
                 }
             }
-        })
+        )
     }
 
     /**
@@ -971,22 +695,17 @@ class ComfyUIClient(
         }
         // The whole "workflows/<path>" must be one URL-encoded segment (slashes as %2F)
         val encoded = java.net.URLEncoder.encode("workflows/$path", "UTF-8").replace("+", "%20")
-        val request = Request.Builder()
-            .url("$baseUrl/api/userdata/$encoded")
-            .get()
-            .build()
+        val request = getRequest("$baseUrl/api/userdata/$encoded")
 
-        httpClient.newCall(request).enqueue(object : okhttp3.Callback {
-            override fun onFailure(call: okhttp3.Call, e: IOException) {
+        enqueue(
+            request,
+            onFail = { _, _ ->
                 callback(null)
+            },
+            handle = { _, response ->
+                callback(if (response.isSuccessful) response.body?.string() else null)
             }
-
-            override fun onResponse(call: okhttp3.Call, response: Response) {
-                response.use {
-                    callback(if (response.isSuccessful) response.body?.string() else null)
-                }
-            }
-        })
+        )
     }
 
     /**
@@ -1001,38 +720,7 @@ class ComfyUIClient(
         promptId: String,
         callback: (historyJson: JSONObject?) -> Unit
     ) {
-        val baseUrl = getBaseUrl() ?: run {
-            callback(null)
-            return
-        }
-
-        val url = "$baseUrl/history/$promptId"
-
-        val request = Request.Builder()
-            .url(url)
-            .get()
-            .build()
-
-        httpClient.newCall(request).enqueue(object : okhttp3.Callback {
-            override fun onFailure(call: okhttp3.Call, e: IOException) {
-                callback(null)
-            }
-
-            override fun onResponse(call: okhttp3.Call, response: Response) {
-                response.use {
-                    if (response.isSuccessful) {
-                        try {
-                            val historyJson = JSONObject(response.body?.string() ?: "{}")
-                            callback(historyJson)
-                        } catch (e: Exception) {
-                            callback(null)
-                        }
-                    } else {
-                        callback(null)
-                    }
-                }
-            }
-        })
+        fetchJsonObject("/history/$promptId", callback)
     }
 
     /**
@@ -1043,38 +731,7 @@ class ComfyUIClient(
      *                 or null on error
      */
     fun fetchQueue(callback: (queueJson: JSONObject?) -> Unit) {
-        val baseUrl = getBaseUrl() ?: run {
-            callback(null)
-            return
-        }
-
-        val url = "$baseUrl/queue"
-
-        val request = Request.Builder()
-            .url(url)
-            .get()
-            .build()
-
-        httpClient.newCall(request).enqueue(object : okhttp3.Callback {
-            override fun onFailure(call: okhttp3.Call, e: IOException) {
-                callback(null)
-            }
-
-            override fun onResponse(call: okhttp3.Call, response: Response) {
-                response.use {
-                    if (response.isSuccessful) {
-                        try {
-                            val queueJson = JSONObject(response.body?.string() ?: "{}")
-                            callback(queueJson)
-                        } catch (e: Exception) {
-                            callback(null)
-                        }
-                    } else {
-                        callback(null)
-                    }
-                }
-            }
-        })
+        fetchJsonObject("/queue", callback)
     }
 
     /**
@@ -1104,16 +761,9 @@ class ComfyUIClient(
         val trackedBody = ProgressTrackingResponseBody(body)
         var wasStalled = false
 
-        val watchdogJob = CoroutineScope(Dispatchers.IO).launch {
-            while (isActive) {
-                delay(STALL_CHECK_INTERVAL_MS)
-                if (System.currentTimeMillis() - trackedBody.lastProgressTime > STALL_TIMEOUT_MS) {
-                    DebugLogger.w(TAG, "$logTag download stalled - cancelling")
-                    wasStalled = true
-                    call.cancel()
-                    break
-                }
-            }
+        val watchdogJob = startStallWatchdog(call, { trackedBody.lastProgressTime }) {
+            DebugLogger.w(TAG, "$logTag download stalled - cancelling")
+            wasStalled = true
         }
 
         val bytes = try {
@@ -1135,6 +785,49 @@ class ComfyUIClient(
     }
 
     /**
+     * Download a file from /view on [transferClient] with stall detection.
+     *
+     * @param logTag Description for log messages (e.g., "Image", "Video")
+     * @param callback Called with the bytes (null on error) and the failure type
+     */
+    private fun fetchViewBytes(
+        filename: String,
+        subfolder: String,
+        type: String,
+        logTag: String,
+        callback: (bytes: ByteArray?, failureType: ConnectionFailure) -> Unit
+    ) {
+        val baseUrl = getBaseUrl() ?: run {
+            callback(null, ConnectionFailure.NETWORK)
+            return
+        }
+
+        val url = "$baseUrl/view?filename=$filename&subfolder=$subfolder&type=$type"
+
+        enqueue(
+            getRequest(url),
+            client = transferClient,
+            onFail = { call, _ ->
+                val failureType = if (call.isCanceled()) {
+                    DebugLogger.w(TAG, "$logTag download stalled")
+                    ConnectionFailure.STALLED
+                } else {
+                    ConnectionFailure.NETWORK
+                }
+                callback(null, failureType)
+            },
+            handle = { call, response ->
+                if (response.isSuccessful && response.body != null) {
+                    val result = downloadWithStallDetection(call, response.body!!, logTag)
+                    callback(result.bytes, result.failureType)
+                } else {
+                    callback(null, ConnectionFailure.NETWORK)
+                }
+            }
+        )
+    }
+
+    /**
      * Fetch a generated image from the ComfyUI server
      * Downloads and decodes the image into a Bitmap
      *
@@ -1152,43 +845,10 @@ class ComfyUIClient(
         callback: (bitmap: Bitmap?, failureType: ConnectionFailure) -> Unit
     ) {
         DebugLogger.d(TAG, "Fetching image: ${Obfuscator.filename(filename)}")
-        val baseUrl = getBaseUrl() ?: run {
-            callback(null, ConnectionFailure.NETWORK)
-            return
+        fetchViewBytes(filename, subfolder, type, "Image") { bytes, failureType ->
+            val bitmap = bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+            callback(bitmap, failureType)
         }
-
-        val url = "$baseUrl/view?filename=$filename&subfolder=$subfolder&type=$type"
-
-        val request = Request.Builder()
-            .url(url)
-            .get()
-            .build()
-
-        val call = transferClient.newCall(request)
-
-        call.enqueue(object : okhttp3.Callback {
-            override fun onFailure(call: okhttp3.Call, e: IOException) {
-                val failureType = if (call.isCanceled()) {
-                    DebugLogger.w(TAG, "Image download stalled")
-                    ConnectionFailure.STALLED
-                } else {
-                    ConnectionFailure.NETWORK
-                }
-                callback(null, failureType)
-            }
-
-            override fun onResponse(call: okhttp3.Call, response: Response) {
-                response.use {
-                    if (response.isSuccessful && response.body != null) {
-                        val result = downloadWithStallDetection(call, response.body!!, "Image")
-                        val bitmap = result.bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
-                        callback(bitmap, result.failureType)
-                    } else {
-                        callback(null, ConnectionFailure.NETWORK)
-                    }
-                }
-            }
-        })
     }
 
     /**
@@ -1208,42 +868,7 @@ class ComfyUIClient(
         type: String = "output",
         callback: (bytes: ByteArray?, failureType: ConnectionFailure) -> Unit
     ) {
-        val baseUrl = getBaseUrl() ?: run {
-            callback(null, ConnectionFailure.NETWORK)
-            return
-        }
-
-        val url = "$baseUrl/view?filename=$filename&subfolder=$subfolder&type=$type"
-
-        val request = Request.Builder()
-            .url(url)
-            .get()
-            .build()
-
-        val call = transferClient.newCall(request)
-
-        call.enqueue(object : okhttp3.Callback {
-            override fun onFailure(call: okhttp3.Call, e: IOException) {
-                val failureType = if (call.isCanceled()) {
-                    DebugLogger.w(TAG, "Raw bytes download stalled")
-                    ConnectionFailure.STALLED
-                } else {
-                    ConnectionFailure.NETWORK
-                }
-                callback(null, failureType)
-            }
-
-            override fun onResponse(call: okhttp3.Call, response: Response) {
-                response.use {
-                    if (response.isSuccessful && response.body != null) {
-                        val result = downloadWithStallDetection(call, response.body!!, "Raw bytes")
-                        callback(result.bytes, result.failureType)
-                    } else {
-                        callback(null, ConnectionFailure.NETWORK)
-                    }
-                }
-            }
-        })
+        fetchViewBytes(filename, subfolder, type, "Raw bytes", callback)
     }
 
     /**
@@ -1284,42 +909,7 @@ class ComfyUIClient(
         callback: (bytes: ByteArray?, failureType: ConnectionFailure) -> Unit
     ) {
         DebugLogger.d(TAG, "Fetching video: ${Obfuscator.filename(filename)}")
-        val baseUrl = getBaseUrl() ?: run {
-            callback(null, ConnectionFailure.NETWORK)
-            return
-        }
-
-        val url = "$baseUrl/view?filename=$filename&subfolder=$subfolder&type=$type"
-
-        val request = Request.Builder()
-            .url(url)
-            .get()
-            .build()
-
-        val call = transferClient.newCall(request)
-
-        call.enqueue(object : okhttp3.Callback {
-            override fun onFailure(call: okhttp3.Call, e: IOException) {
-                val failureType = if (call.isCanceled()) {
-                    DebugLogger.w(TAG, "Video download stalled")
-                    ConnectionFailure.STALLED
-                } else {
-                    ConnectionFailure.NETWORK
-                }
-                callback(null, failureType)
-            }
-
-            override fun onResponse(call: okhttp3.Call, response: Response) {
-                response.use {
-                    if (response.isSuccessful && response.body != null) {
-                        val result = downloadWithStallDetection(call, response.body!!, "Video")
-                        callback(result.bytes, result.failureType)
-                    } else {
-                        callback(null, ConnectionFailure.NETWORK)
-                    }
-                }
-            }
-        })
+        fetchViewBytes(filename, subfolder, type, "Video", callback)
     }
 
     /**
@@ -1338,28 +928,23 @@ class ComfyUIClient(
 
         val url = "$baseUrl/interrupt"
 
-        val request = Request.Builder()
-            .url(url)
-            .post("{}".toRequestBody("application/json".toMediaType()))
-            .build()
+        val request = postJsonRequest(url, "{}")
 
-        httpClient.newCall(request).enqueue(object : okhttp3.Callback {
-            override fun onFailure(call: okhttp3.Call, e: IOException) {
+        enqueue(
+            request,
+            onFail = { _, e ->
                 DebugLogger.e(TAG, "Interrupt failed: ${e.message}")
                 callback(false)
-            }
-
-            override fun onResponse(call: okhttp3.Call, response: Response) {
-                response.use {
-                    if (response.isSuccessful) {
-                        DebugLogger.i(TAG, "Interrupt successful")
-                    } else {
-                        DebugLogger.w(TAG, "Interrupt failed: ${response.code}")
-                    }
-                    callback(response.isSuccessful)
+            },
+            handle = { _, response ->
+                if (response.isSuccessful) {
+                    DebugLogger.i(TAG, "Interrupt successful")
+                } else {
+                    DebugLogger.w(TAG, "Interrupt failed: ${response.code}")
                 }
+                callback(response.isSuccessful)
             }
-        })
+        )
     }
 
     /**
@@ -1370,38 +955,7 @@ class ComfyUIClient(
      *                 - statsJson: The system stats JSON object, or null on error
      */
     fun getSystemStats(callback: (statsJson: JSONObject?) -> Unit) {
-        val baseUrl = getBaseUrl() ?: run {
-            callback(null)
-            return
-        }
-
-        val url = "$baseUrl/system_stats"
-
-        val request = Request.Builder()
-            .url(url)
-            .get()
-            .build()
-
-        httpClient.newCall(request).enqueue(object : okhttp3.Callback {
-            override fun onFailure(call: okhttp3.Call, e: IOException) {
-                callback(null)
-            }
-
-            override fun onResponse(call: okhttp3.Call, response: Response) {
-                response.use {
-                    if (response.isSuccessful) {
-                        try {
-                            val statsJson = JSONObject(response.body?.string() ?: "{}")
-                            callback(statsJson)
-                        } catch (e: Exception) {
-                            callback(null)
-                        }
-                    } else {
-                        callback(null)
-                    }
-                }
-            }
-        })
+        fetchJsonObject("/system_stats", callback)
     }
 
     /**
@@ -1411,33 +965,7 @@ class ComfyUIClient(
      * @param callback Called with the result: success true/false
      */
     fun clearQueue(callback: (success: Boolean) -> Unit) {
-        val baseUrl = getBaseUrl() ?: run {
-            callback(false)
-            return
-        }
-
-        val url = "$baseUrl/queue"
-
-        val requestBody = JSONObject().apply {
-            put("clear", true)
-        }.toString().toRequestBody("application/json".toMediaType())
-
-        val request = Request.Builder()
-            .url(url)
-            .post(requestBody)
-            .build()
-
-        httpClient.newCall(request).enqueue(object : okhttp3.Callback {
-            override fun onFailure(call: okhttp3.Call, e: IOException) {
-                callback(false)
-            }
-
-            override fun onResponse(call: okhttp3.Call, response: Response) {
-                response.use {
-                    callback(response.isSuccessful)
-                }
-            }
-        })
+        postForSuccess("/queue", JSONObject().apply { put("clear", true) }, callback)
     }
 
     /**
@@ -1447,42 +975,9 @@ class ComfyUIClient(
      * @param callback Called with the result: success true/false
      */
     fun clearHistory(callback: (success: Boolean) -> Unit) {
-        val baseUrl = getBaseUrl() ?: run {
-            callback(false)
-            return
-        }
-
-        val url = "$baseUrl/history"
-
-        val requestBody = JSONObject().apply {
-            put("clear", true)
-        }.toString().toRequestBody("application/json".toMediaType())
-
-        val request = Request.Builder()
-            .url(url)
-            .post(requestBody)
-            .build()
-
-        httpClient.newCall(request).enqueue(object : okhttp3.Callback {
-            override fun onFailure(call: okhttp3.Call, e: IOException) {
-                callback(false)
-            }
-
-            override fun onResponse(call: okhttp3.Call, response: Response) {
-                response.use {
-                    callback(response.isSuccessful)
-                }
-            }
-        })
+        postForSuccess("/history", JSONObject().apply { put("clear", true) }, callback)
     }
 
-    /**
-     * Delete a single history item by prompt ID
-     * Removes the specified entry from execution history
-     *
-     * @param promptId The prompt ID of the history item to delete
-     * @param callback Called with the result: success true/false
-     */
     /**
      * Files and folders of the server's output folder.
      * @property files Paths relative to the output folder ("a.png", "sub/b.png"), newest first
@@ -1564,7 +1059,8 @@ class ComfyUIClient(
         val baseUrl = getBaseUrl() ?: return null
 
         // ComfyMobile extension
-        getJsonBlocking("$baseUrl/comfymobile/output/list", fileOpsClient)?.let { body ->
+        val (extCode, extBody) = getBlocking("$baseUrl/comfymobile/output/list", fileOpsClient)
+        extBody?.let { body ->
             try {
                 val json = JSONObject(body)
                 val files = json.optJSONArray("files") ?: org.json.JSONArray()
@@ -1585,6 +1081,8 @@ class ComfyUIClient(
                 DebugLogger.w(TAG, "Could not parse extension listing: ${e.message}")
             }
         }
+        // Extension known but this request failed (timeout, busy, network): keep it, no listing
+        if (extCode != 404 && hasFileOps) return null
         hasFileOps = false
         fileOpsVersion = 0
 
@@ -1709,36 +1207,6 @@ class ComfyUIClient(
         }.toMap()
     }
 
-    /**
-     * Save a file into the output folder through ComfyUI's upload API (type=output), which
-     * creates the subfolder if needed and renames on a name clash. Blocking.
-     *
-     * @return The saved path relative to the output folder, or null on failure
-     */
-    fun uploadToOutput(bytes: ByteArray, filename: String, subfolder: String): String? {
-        val baseUrl = getBaseUrl() ?: return null
-        return try {
-            val body = MultipartBody.Builder()
-                .setType(MultipartBody.FORM)
-                .addFormDataPart("image", filename, bytes.toRequestBody("application/octet-stream".toMediaType()))
-                .addFormDataPart("type", "output")
-                .addFormDataPart("subfolder", subfolder)
-                .addFormDataPart("overwrite", "false")
-                .build()
-            val request = Request.Builder().url("$baseUrl/upload/image").post(body).build()
-            transferClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return null
-                val json = JSONObject(response.body?.string() ?: "{}")
-                val name = json.optString("name", filename)
-                val folder = json.optString("subfolder", subfolder).replace('\\', '/').trim('/')
-                if (folder.isEmpty()) name else "$folder/$name"
-            }
-        } catch (e: Exception) {
-            DebugLogger.w(TAG, "Upload to output failed: ${e.message}")
-            null
-        }
-    }
-
     private fun isMediaFile(name: String): Boolean {
         val ext = name.substringAfterLast('.', "").lowercase()
         return ext in setOf(
@@ -1747,34 +1215,15 @@ class ComfyUIClient(
         )
     }
 
+    /**
+     * Delete a single history item by prompt ID
+     * Removes the specified entry from execution history
+     *
+     * @param promptId The prompt ID of the history item to delete
+     * @param callback Called with the result: success true/false
+     */
     fun deleteHistoryItem(promptId: String, callback: (success: Boolean) -> Unit) {
-        val baseUrl = getBaseUrl() ?: run {
-            callback(false)
-            return
-        }
-
-        val url = "$baseUrl/history"
-
-        val requestBody = JSONObject().apply {
-            put("delete", org.json.JSONArray().put(promptId))
-        }.toString().toRequestBody("application/json".toMediaType())
-
-        val request = Request.Builder()
-            .url(url)
-            .post(requestBody)
-            .build()
-
-        httpClient.newCall(request).enqueue(object : okhttp3.Callback {
-            override fun onFailure(call: okhttp3.Call, e: IOException) {
-                callback(false)
-            }
-
-            override fun onResponse(call: okhttp3.Call, response: Response) {
-                response.use {
-                    callback(response.isSuccessful)
-                }
-            }
-        })
+        postForSuccess("/history", JSONObject().apply { put("delete", org.json.JSONArray().put(promptId)) }, callback)
     }
 
     /**
@@ -1830,15 +1279,8 @@ class ComfyUIClient(
         val call = transferClient.newCall(request)
 
         // Watchdog coroutine to detect stalls
-        val watchdogJob = CoroutineScope(Dispatchers.IO).launch {
-            while (isActive) {
-                delay(STALL_CHECK_INTERVAL_MS)
-                if (System.currentTimeMillis() - progressBody.lastProgressTime > STALL_TIMEOUT_MS) {
-                    DebugLogger.w(TAG, "Upload stalled - cancelling")
-                    call.cancel()
-                    break
-                }
-            }
+        val watchdogJob = startStallWatchdog(call, { progressBody.lastProgressTime }) {
+            DebugLogger.w(TAG, "Upload stalled - cancelling")
         }
 
         call.enqueue(object : okhttp3.Callback {

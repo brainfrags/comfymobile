@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
@@ -369,6 +370,11 @@ fun MediaViewerScreen(
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.media_viewer_reuse_prompt))
                 }
+                FilledTonalButton(onClick = { viewModel.reuseAll() }) {
+                    Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.media_viewer_reuse_all))
+                }
                 if (uiState.currentItem?.isVideo != true) {
                     FilledTonalButton(onClick = { viewModel.editImage() }) {
                         Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -441,17 +447,6 @@ private fun MediaViewerFloatingToolbar(
                 modifier = Modifier.height(IntrinsicSize.Min),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Delete button (gallery mode only)
-                if (isGalleryMode) {
-                    IconButton(onClick = onDelete) {
-                        Icon(
-                            Icons.Default.Delete,
-                            contentDescription = stringResource(R.string.media_viewer_delete),
-                            tint = MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
-
                 // Slideshow button (gallery mode with more than one item)
                 if (canSlideshow) {
                     IconButton(onClick = onToggleSlideshow) {
@@ -481,18 +476,27 @@ private fun MediaViewerFloatingToolbar(
                     )
                 }
 
-                // Divider before Info
-                VerticalDivider(
-                    modifier = Modifier.fillMaxHeight(),
-                    color = MaterialTheme.colorScheme.outlineVariant
-                )
-
                 // Info button
                 IconButton(onClick = onInfo) {
                     Icon(
                         Icons.Outlined.Info,
                         contentDescription = stringResource(R.string.button_show_metadata)
                     )
+                }
+
+                // Delete button, set apart (gallery mode only)
+                if (isGalleryMode) {
+                    VerticalDivider(
+                        modifier = Modifier.fillMaxHeight(),
+                        color = MaterialTheme.colorScheme.outlineVariant
+                    )
+                    IconButton(onClick = onDelete) {
+                        Icon(
+                            Icons.Default.Delete,
+                            contentDescription = stringResource(R.string.media_viewer_delete),
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    }
                 }
             }
         }

@@ -55,15 +55,6 @@ class WorkflowEditorActivity : ComponentActivity() {
         }
 
         /**
-         * Create intent to preview raw workflow JSON
-         */
-        fun createIntentForJson(context: Context, jsonContent: String): Intent {
-            return Intent(context, WorkflowEditorActivity::class.java).apply {
-                putExtra(EXTRA_WORKFLOW_JSON, jsonContent)
-            }
-        }
-
-        /**
          * Create intent for field mapping mode (new workflow upload)
          */
         fun createIntentForMapping(

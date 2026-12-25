@@ -15,8 +15,9 @@ import java.io.File
 import kotlin.coroutines.resume
 
 /**
- * Keeps a permanent on-device copy of every gallery item, so outputs survive
- * even after they are removed from the ComfyUI server's history/output folder.
+ * Keeps an on-device copy of the newest gallery items (how many: [AppSettings.getLocalKeepCount]),
+ * so they can be viewed without a connection. Older copies are removed from the device; the
+ * PC's output folder stays the source of truth.
  *
  * Layout: filesDir/local_gallery/{serverId}/index.json + original files.
  * Optionally also saves each item once to the phone's shared Photos
@@ -47,10 +48,14 @@ object LocalGalleryStore {
 
     private fun safeName(keyString: String) = keyString.replace(Regex("[^A-Za-z0-9._-]"), "_")
 
+    /** Where the device copy of the item with cache key string [keyString] is (or would be) kept. */
+    private fun copyFile(context: Context, serverId: String, keyString: String) =
+        File(serverDir(context, serverId), safeName(keyString))
+
     /** Local file for an item, or null if not stored on device. */
     fun localFile(context: Context, serverId: String?, key: MediaCacheKey): File? {
         if (serverId == null) return null
-        val file = File(serverDir(context, serverId), safeName(key.keyString))
+        val file = copyFile(context, serverId, key.keyString)
         return if (file.exists() && file.length() > 0) file else null
     }
 
@@ -77,7 +82,7 @@ object LocalGalleryStore {
                 val key = item.toCacheKey().keyString
                 // Older indexes have no time: use the local copy's date as an approximation
                 val time = o.optLong("time", 0L).takeIf { it > 0 }
-                    ?: File(serverDir(context, serverId), safeName(key)).takeIf { it.exists() }?.lastModified()
+                    ?: copyFile(context, serverId, key).takeIf { it.exists() }?.lastModified()
                     ?: 0L
                 map[key] = Entry(item, seq, o.optBoolean("downloaded"), o.optBoolean("savedToPhone"), time)
             }
@@ -163,28 +168,55 @@ object LocalGalleryStore {
     }
 
     /**
-     * Download every registered item not yet kept on the device and, if enabled,
-     * save it to the phone's Photos. Runs sequentially; safe to call repeatedly.
+     * Keep the newest [AppSettings.getLocalKeepCount] items on the device: download those not
+     * kept yet (and, if enabled, save them to the phone's Photos) and remove older copies.
+     * Runs sequentially; safe to call repeatedly.
      */
-    suspend fun syncDownloads(context: Context, serverId: String, client: ComfyUIClient) {
+    suspend fun syncDownloads(
+        context: Context,
+        serverId: String,
+        client: ComfyUIClient,
+        /** Items not to keep on the device (folders set to no cache) */
+        noCache: (GalleryItem) -> Boolean = { false }
+    ) {
         val saveToPhone = AppSettings.isSaveToPhoneEnabled(context)
+        val keepCount = AppSettings.getLocalKeepCount(context)
         val pending = synchronized(lock) {
-            index(context, serverId).values
+            val all = index(context, serverId).values.sortedWith(compareByDescending<Entry> { it.time }.thenByDescending { it.seq })
+            // Items of "don't keep on phone" folders are never kept (and don't count toward the limit)
+            val (excluded, newestFirst) = all.partition { noCache(it.item) }
+            // Beyond the limit: free the space (the item stays in the gallery while it is on the PC)
+            val tooOld = (newestFirst.drop(keepCount) + excluded).filter { it.downloaded }
+            if (tooOld.isNotEmpty()) {
+                tooOld.forEach { e ->
+                    copyFile(context, serverId, e.item.key).delete()
+                    e.downloaded = false
+                }
+                DebugLogger.i(TAG, "Removed ${tooOld.size} copies from the device (keeping $keepCount, ${excluded.size} in no-cache folders)")
+                persist(context, serverId)
+            }
+            val kept = newestFirst.take(keepCount)
                 .filter { !it.downloaded || (saveToPhone && !it.savedToPhone) }
-                .sortedByDescending { it.seq }
+            // Saving to Photos is not limited to the items kept on the device: everything
+            // generated since it was turned on goes there (fetched, not kept)
+            val since = if (saveToPhone) AppSettings.getSaveToPhoneSince(context) else Long.MAX_VALUE
+            val photosOnly = (newestFirst.drop(keepCount) + excluded)
+                .filter { saveToPhone && !it.savedToPhone && it.time >= since }
+            kept.map { it to true } + photosOnly.map { it to false }
         }
         if (pending.isEmpty()) return
-        DebugLogger.i(TAG, "Keeping ${pending.size} items on device")
+        DebugLogger.i(TAG, "Syncing ${pending.size} items (device copy / Photos)")
 
-        for (entry in pending) {
+        for ((entry, keepCopy) in pending) {
             val item = entry.item
-            val file = File(serverDir(context, serverId), safeName(item.toCacheKey().keyString))
+            val file = copyFile(context, serverId, item.key)
             val bytes: ByteArray = (if (entry.downloaded && file.exists()) {
                 try { file.readBytes() } catch (_: Exception) { null }
             } else {
                 suspendCancellableCoroutine<ByteArray?> { cont ->
                     client.fetchRawBytes(item.filename, item.subfolder, item.type) { b, _ -> cont.resume(b) }
                 }?.also { fetched ->
+                    if (!keepCopy) return@also
                     try {
                         file.writeBytes(fetched)
                     } catch (e: Exception) {
@@ -198,7 +230,7 @@ object LocalGalleryStore {
                 }
             }) ?: continue  // Not available now; retry on next sync
 
-            if (entry.downloaded && saveToPhone && !entry.savedToPhone && saveToPhotos(context, item, bytes)) {
+            if ((entry.downloaded || !keepCopy) && saveToPhone && !entry.savedToPhone && saveToPhotos(context, item, bytes)) {
                 synchronized(lock) {
                     entry.savedToPhone = true
                     persist(context, serverId)
@@ -287,28 +319,12 @@ object LocalGalleryStore {
         if (serverId == null || keyStrings.isEmpty()) return
         synchronized(lock) {
             val idx = index(context, serverId)
-            val removed = keyStrings.mapNotNull { k -> idx.remove(k)?.also { File(serverDir(context, serverId), safeName(k)).delete() } }
+            val removed = keyStrings.mapNotNull { k -> idx.remove(k)?.also { copyFile(context, serverId, k).delete() } }
             if (removed.isEmpty()) return
             val remainingPrompts = idx.values.mapTo(HashSet()) { it.item.promptId }
             removed.map { it.item.promptId }.distinct()
                 .filter { it !in remainingPrompts }
                 .forEach { recordFile(context, serverId, it).delete() }
-            persist(context, serverId)
-        }
-    }
-
-    /** Remove items from the device copy (the phone Photos copy is left alone). */
-    fun remove(context: Context, serverId: String?, promptIds: Set<String>) {
-        if (serverId == null) return
-        synchronized(lock) {
-            val idx = index(context, serverId)
-            val keys = idx.filterValues { it.item.promptId in promptIds }.keys.toList()
-            if (keys.isEmpty()) return
-            keys.forEach { k ->
-                File(serverDir(context, serverId), safeName(k)).delete()
-                idx.remove(k)
-            }
-            promptIds.forEach { recordFile(context, serverId, it).delete() }
             persist(context, serverId)
         }
     }

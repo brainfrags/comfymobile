@@ -317,46 +317,6 @@ fun AlbumDropdown(
     }
 }
 
-/** Compact workflow selector chip ("name ▼"). */
-@Composable
-fun WorkflowChip(
-    workflows: List<String>,
-    selected: String,
-    onSelect: (String) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    var open by remember { mutableStateOf(false) }
-    Box(modifier) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
-                .clickable(enabled = workflows.isNotEmpty()) { open = true }
-                .height(32.dp)
-                .padding(start = 10.dp, end = 2.dp)
-        ) {
-            Text(
-                selected.ifEmpty { "—" },
-                fontSize = 13.sp, fontWeight = FontWeight.Bold,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 200.dp)
-            )
-            Icon(Icons.Default.ArrowDropDown, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            workflows.forEach { name ->
-                DropdownMenuItem(
-                    text = { Text(name) },
-                    trailingIcon = { if (name == selected) Icon(Icons.Default.Check, null) },
-                    onClick = { open = false; onSelect(name) }
-                )
-            }
-        }
-    }
-}
-
 /** Small icon button (32dp) for compact action rows; dimmed when disabled. */
 @Composable
 fun SmallActionIcon(
@@ -368,21 +328,6 @@ fun SmallActionIcon(
     IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(32.dp)) {
         Icon(icon, contentDescription = contentDescription, modifier = Modifier.size(18.dp))
     }
-}
-
-/** Small translucent action chip drawn over the preview image. */
-@Composable
-fun OverlayChip(text: String, enabled: Boolean = true, onClick: () -> Unit) {
-    Text(
-        text,
-        fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-        color = Color.White.copy(alpha = if (enabled) 1f else .35f),
-        modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xB8080A0C))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
-    )
 }
 
 /** "12/20" progress pill with a ring. */
@@ -417,18 +362,6 @@ fun ProgressPill(
             fontWeight = FontWeight.SemiBold, fontSize = 12.sp
         )
     }
-}
-
-/** One-line info (resolution · seed · …) drawn over the preview. */
-@Composable
-fun MetaLine(text: String, modifier: Modifier = Modifier) {
-    Text(
-        text, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, color = Color.White.copy(alpha = .85f),
-        modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(Color(0x8C080A0C))
-            .padding(horizontal = 7.dp, vertical = 3.dp)
-    )
 }
 
 /**
@@ -537,148 +470,6 @@ fun PillChip(
                 else -> MaterialTheme.colorScheme.onSurface
             }
         )
-    }
-}
-
-/** Horizontally scrolling chip row. */
-@Composable
-fun ChipRow(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
-    Row(
-        modifier = modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        content = content
-    )
-}
-
-/** Parameter tile: label on top, value below (tap to edit). */
-@Composable
-fun ParamTile(label: String, value: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp)
-    ) {
-        Text(label.uppercase(), fontSize = 9.5.sp, fontWeight = FontWeight.Bold, letterSpacing = .6.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-        Text(value, fontFamily = FontFamily.Monospace, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-/** Dialog to edit a single numeric/text value. */
-@Composable
-fun EditValueDialog(
-    title: String,
-    initial: String,
-    numeric: Boolean,
-    onConfirm: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var value by remember { mutableStateOf(initial) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            OutlinedTextField(
-                value = value, onValueChange = { value = it }, singleLine = true,
-                keyboardOptions = if (numeric) KeyboardOptions(keyboardType = KeyboardType.Decimal) else KeyboardOptions.Default,
-                modifier = Modifier.fillMaxWidth()
-            )
-        },
-        confirmButton = { TextButton(onClick = { onConfirm(value.trim()) }) { Text(stringResource(R.string.button_save)) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.button_cancel)) } }
-    )
-}
-
-/** Dialog to pick one option from a list. */
-@Composable
-fun PickOptionDialog(
-    title: String,
-    options: List<String>,
-    selected: String,
-    onPick: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                options.forEach { opt ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onPick(opt) }
-                            .padding(vertical = 10.dp)
-                    ) {
-                        Text(opt, modifier = Modifier.weight(1f), fontFamily = FontFamily.Monospace, fontSize = 13.sp)
-                        if (opt == selected) Icon(Icons.Default.Check, null, tint = Brand.Lime)
-                    }
-                }
-            }
-        },
-        confirmButton = {},
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.button_cancel)) } }
-    )
-}
-
-/** Dialog for the seed: random on/off, or a fixed number. */
-@Composable
-fun SeedDialog(
-    randomSeed: Boolean,
-    seed: String,
-    onRandomToggle: () -> Unit,
-    onSeedChange: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var value by remember { mutableStateOf(seed) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.label_seed)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.label_random_seed), modifier = Modifier.weight(1f))
-                    Switch(checked = randomSeed, onCheckedChange = { onRandomToggle() })
-                }
-                OutlinedTextField(
-                    value = value, onValueChange = { value = it }, singleLine = true,
-                    enabled = !randomSeed,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { if (!randomSeed) onSeedChange(value.trim()); onDismiss() }) {
-                Text(stringResource(R.string.button_save))
-            }
-        }
-    )
-}
-
-/** Batch-size tile next to the Generate button. Tap cycles 1 → 2 → 3 → 4 → 1. */
-@Composable
-fun BatchTile(batch: String, onChange: (String) -> Unit, modifier: Modifier = Modifier) {
-    val n = batch.toIntOrNull() ?: 1
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
-            .clickable { onChange((if (n >= 4) 1 else n + 1).toString()) }
-            .padding(horizontal = 12.dp)
-    ) {
-        Text("×$n", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-        Text("BATCH", fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = .6.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

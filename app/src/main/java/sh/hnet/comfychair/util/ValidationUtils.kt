@@ -308,24 +308,6 @@ object ValidationUtils {
     }
 
     /**
-     * Validate a value against a list of allowed options.
-     * @param value The value to validate
-     * @param options List of valid options
-     * @param context Optional context for localized error message
-     * @return Error message if invalid, null if valid
-     */
-    fun validateEnum(
-        value: String,
-        options: List<String>,
-        context: Context? = null
-    ): String? {
-        if (value.isEmpty()) return null
-        return if (value !in options) {
-            context?.getString(R.string.error_invalid_option) ?: "Invalid option"
-        } else null
-    }
-
-    /**
      * Validate a string value with max length constraint.
      * @param value The value to validate
      * @param maxLength Maximum allowed length (default 10000)

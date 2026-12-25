@@ -3,7 +3,6 @@ package sh.hnet.comfychair.util
 import androidx.compose.ui.geometry.Offset
 import sh.hnet.comfychair.workflow.GroupManager
 import sh.hnet.comfychair.workflow.MutableWorkflowGraph
-import sh.hnet.comfychair.workflow.WorkflowGraph
 import sh.hnet.comfychair.workflow.WorkflowNode
 
 /**
@@ -20,7 +19,7 @@ data class DuplicationResult(
 /**
  * Utility for graph structure modifications.
  *
- * Provides pure functions for node duplication, ID generation, and other
+ * Provides pure functions for node duplication, deletion, and other
  * structural changes to workflow graphs.
  */
 object GraphMutationUtils {
@@ -82,33 +81,6 @@ object GraphMutationUtils {
             newNodeIds = duplicatedNodes.map { it.id }.toSet(),
             idMapping = idMapping
         )
-    }
-
-    /**
-     * Generate a unique node ID based on existing nodes in the graph.
-     * Finds the maximum numeric ID and returns the next one.
-     *
-     * @param graph The graph to check for existing IDs
-     * @return A new unique string ID
-     */
-    fun generateUniqueNodeId(graph: WorkflowGraph): String {
-        val maxId = graph.nodes
-            .mapNotNull { it.id.toIntOrNull() }
-            .maxOrNull() ?: 0
-        return (maxId + 1).toString()
-    }
-
-    /**
-     * Generate a unique node ID based on a mutable graph.
-     *
-     * @param graph The mutable graph to check for existing IDs
-     * @return A new unique string ID
-     */
-    fun generateUniqueNodeId(graph: MutableWorkflowGraph): String {
-        val maxId = graph.nodes
-            .mapNotNull { it.id.toIntOrNull() }
-            .maxOrNull() ?: 0
-        return (maxId + 1).toString()
     }
 
     /**

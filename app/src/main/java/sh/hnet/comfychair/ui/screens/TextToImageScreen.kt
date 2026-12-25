@@ -1,5 +1,18 @@
 package sh.hnet.comfychair.ui.screens
 
+import sh.hnet.comfychair.ui.components.generate.PromptPresetButton
+import sh.hnet.comfychair.ui.components.generate.PromptPresetDialogs
+import sh.hnet.comfychair.ui.components.generate.PromptPresetEffects
+import sh.hnet.comfychair.ui.components.generate.clearQueueWithToast
+import sh.hnet.comfychair.ui.components.generate.handleGenerationResult
+import sh.hnet.comfychair.ui.components.generate.openGalleryItemInViewer
+import sh.hnet.comfychair.ui.components.generate.openWorkflowEditor
+import sh.hnet.comfychair.ui.components.generate.rememberExpandPrompt
+import sh.hnet.comfychair.ui.components.generate.rememberPromptSpellCheckEnabled
+import sh.hnet.comfychair.ui.components.generate.GenerateWithGalleryRow
+import sh.hnet.comfychair.ui.components.generate.GenerationScreenLayout
+import sh.hnet.comfychair.ui.components.generate.MetaActionsRow
+import sh.hnet.comfychair.ui.components.generate.PromptCardContent
 import sh.hnet.comfychair.repository.GalleryRepository
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
@@ -102,7 +115,6 @@ import sh.hnet.comfychair.ui.components.config.UnifiedCallbacks
 import sh.hnet.comfychair.ui.components.config.toBottomSheetConfig
 import sh.hnet.comfychair.storage.AppSettings
 import sh.hnet.comfychair.ui.components.GenerationButton
-import sh.hnet.comfychair.ui.components.GenerationProgressBar
 import sh.hnet.comfychair.viewmodel.ConnectionStatus
 import sh.hnet.comfychair.viewmodel.GenerationViewModel
 import sh.hnet.comfychair.viewmodel.PromptPresetEvent
@@ -132,22 +144,13 @@ import sh.hnet.comfychair.util.PngMetadataExtractor
 import sh.hnet.comfychair.gallery.GalleryItem
 import sh.hnet.comfychair.viewmodel.MediaViewerItem
 import sh.hnet.comfychair.ui.components.generate.Brand
-import sh.hnet.comfychair.ui.components.generate.BatchTile
-import sh.hnet.comfychair.ui.components.generate.ChipRow
-import sh.hnet.comfychair.ui.components.generate.EditValueDialog
 import sh.hnet.comfychair.ui.components.generate.GenCard
-import sh.hnet.comfychair.ui.components.generate.MetaLine
 import sh.hnet.comfychair.ui.components.generate.ModeMenuButton
 import sh.hnet.comfychair.ui.components.generate.ModeTabs
-import sh.hnet.comfychair.ui.components.generate.OverlayChip
-import sh.hnet.comfychair.ui.components.generate.ParamTile
-import sh.hnet.comfychair.ui.components.generate.PickOptionDialog
 import sh.hnet.comfychair.ui.components.generate.PillChip
 import sh.hnet.comfychair.ui.components.generate.ProgressPill
 import sh.hnet.comfychair.ui.components.generate.RecentResultsStrip
-import sh.hnet.comfychair.ui.components.generate.SeedDialog
 import sh.hnet.comfychair.ui.components.generate.StatusDot
-import sh.hnet.comfychair.ui.components.generate.WorkflowChip
 import sh.hnet.comfychair.ui.components.generate.metaText
 
 /**
@@ -165,7 +168,6 @@ fun TextToImageScreen(
 
     // Prompt preset ViewModel
     val presetViewModel: PromptPresetViewModel = viewModel()
-    val lifecycleOwner = LocalLifecycleOwner.current
 
     // State and effects
     // Initialize ViewModels
@@ -175,19 +177,6 @@ fun TextToImageScreen(
             textToImageViewModel.initialize(context, client)
         }
         presetViewModel.initialize(context, ScreenType.TEXT_TO_IMAGE)
-    }
-
-    // Refresh presets when screen resumes (catches external changes from Media Viewer)
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                presetViewModel.refreshPresets()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
     }
 
     // Collect state
@@ -203,27 +192,13 @@ fun TextToImageScreen(
 
     // Check offline mode
     val isOfflineMode = remember { AppSettings.isOfflineMode(context) }
-    var spellCheckEnabled by remember { mutableStateOf(AppSettings.isPromptSpellCheckEnabled(context)) }
-    var promptExpandEnabled by remember { mutableStateOf(AppSettings.isPromptExpandEnabled(context)) }
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                spellCheckEnabled = AppSettings.isPromptSpellCheckEnabled(context)
-                promptExpandEnabled = AppSettings.isPromptExpandEnabled(context)
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
+    val spellCheckEnabled = rememberPromptSpellCheckEnabled()
     val positivePromptTransformation = rememberSpellCheckVisualTransformation(
         text = uiState.positivePrompt,
         enabled = spellCheckEnabled
     )
-    val imeHeight = WindowInsets.ime.getBottom(LocalDensity.current)
-    var prevImeHeight by remember { mutableStateOf(imeHeight) }
-    SideEffect { prevImeHeight = imeHeight }
     var promptFocused by remember { mutableStateOf(false) }
-    val expandPrompt = promptFocused && imeHeight > 0 && imeHeight >= prevImeHeight
+    val expandPrompt = rememberExpandPrompt(promptFocused)
 
     // Fetch models when connected
     LaunchedEffect(connectionStatus) {
@@ -265,25 +240,12 @@ fun TextToImageScreen(
         }
     }
 
-    // Preset event handling
-    LaunchedEffect(Unit) {
-        presetViewModel.events.collect { event ->
-            when (event) {
-                is PromptPresetEvent.PresetApplied -> {
-                    textToImageViewModel.onPositivePromptChange(event.prompt)
-                }
-                is PromptPresetEvent.ShowToast -> {
-                    Toast.makeText(context, context.getString(event.messageResId), Toast.LENGTH_SHORT).show()
-                }
-                is PromptPresetEvent.MaxFavoritesReached -> {
-                    Toast.makeText(context, context.getString(R.string.prompt_preset_max_favorites), Toast.LENGTH_SHORT).show()
-                }
-                is PromptPresetEvent.ResetPrompt -> {
-                    textToImageViewModel.resetPromptToDefault()
-                }
-            }
-        }
-    }
+    // Preset refresh on resume + preset event handling
+    PromptPresetEffects(
+        presetViewModel = presetViewModel,
+        onPresetApplied = { textToImageViewModel.onPositivePromptChange(it) },
+        onResetPrompt = { textToImageViewModel.resetPromptToDefault() }
+    )
 
     // UI composition
     var showOptionsBottomSheet by remember { mutableStateOf(false) }
@@ -295,11 +257,11 @@ fun TextToImageScreen(
         UnifiedCallbacks(
             onWorkflowChange = textToImageViewModel::onWorkflowChange,
             onViewWorkflow = {
-                val workflowId = textToImageViewModel.uiState.value.availableWorkflows
-                    .find { it.name == textToImageViewModel.uiState.value.selectedWorkflow }?.id
-                if (workflowId != null) {
-                    context.startActivity(WorkflowEditorActivity.createIntent(context, workflowId))
-                }
+                openWorkflowEditor(
+                    context,
+                    textToImageViewModel.uiState.value.availableWorkflows
+                        .find { it.name == textToImageViewModel.uiState.value.selectedWorkflow }?.id
+                )
             },
             onNegativePromptChange = textToImageViewModel::onNegativePromptChange,
             onCheckpointChange = textToImageViewModel::onCheckpointChange,
@@ -343,6 +305,10 @@ fun TextToImageScreen(
                 request.negative?.let { textToImageViewModel.onNegativePromptChange(it) }
                 presetViewModel.clearActivePreset()
                 ViewerHandoff.consume(request)
+            } else if (request is ViewerHandoff.Request.ReuseAll) {
+                textToImageViewModel.applyGenerationMetadata(request.metadata)
+                presetViewModel.clearActivePreset()
+                ViewerHandoff.consume(request)
             }
         }
     }
@@ -356,11 +322,6 @@ fun TextToImageScreen(
     // Which recent result is shown in the preview (null = latest generation)
     var selectedRecent by remember { mutableStateOf<GalleryItem?>(null) }
 
-    // Wide layout: settings card collapsed by default
-
-    // Small edit dialogs for the parameter tiles
-    var editParam by remember { mutableStateOf<String?>(null) }
-
     fun generate(front: Boolean) {
         if (!textToImageViewModel.hasValidConfiguration()) return
         val workflowJson = textToImageViewModel.prepareWorkflowJson()
@@ -370,27 +331,13 @@ fun TextToImageScreen(
         }
         selectedRecent = null
         generationViewModel.startGeneration(workflowJson, TextToImageViewModel.OWNER_ID, front = front) { success, promptId, errorMessage ->
-            // Images from this prompt go into the selected album
-            if (success && promptId != null) AlbumRepository.addPromptToCurrent(promptId)
-            if (!success) {
-                Toast.makeText(context, errorMessage ?: context.getString(R.string.error_generation_failed), Toast.LENGTH_LONG).show()
-            }
+            handleGenerationResult(context, success, promptId, errorMessage)
         }
     }
 
     fun showRecent(item: GalleryItem) {
         if (item.isVideo) {
-            context.startActivity(
-                MediaViewerActivity.createPreviewIntent(
-                    context = context,
-                    hostname = generationViewModel.getHostname(),
-                    port = generationViewModel.getPort(),
-                    bitmap = null,
-                    filename = item.filename,
-                    subfolder = item.subfolder,
-                    type = item.type
-                )
-            )
+            openGalleryItemInViewer(context, generationViewModel, item)
             return
         }
         selectedRecent = item
@@ -449,7 +396,6 @@ fun TextToImageScreen(
     }
 
     val caps = uiState.capabilities
-    val mainNav = LocalMainNav.current
     val connected = connectionStatus == ConnectionStatus.CONNECTED
     val progressVisible = isThisScreenExecuting && generationState.maxProgress > 0 && generationState.progress > 0
 
@@ -504,20 +450,6 @@ fun TextToImageScreen(
         SmallActionIcon(Icons.Default.ContentCopy, stringResource(R.string.button_copy_settings), hasImage) { copySettings() }
     }
 
-    // Resolution / seed / workflow info on the left, image actions on the right
-    val metaRow: @Composable (Modifier) -> Unit = { m ->
-        Row(m.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                if (uiState.previewBitmap != null) metaInfo else "",
-                fontFamily = FontFamily.Monospace, fontSize = 11.5.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            imageActions()
-        }
-    }
-
 
     // Portrait / Square / Landscape
     val ratioRow: @Composable () -> Unit = {
@@ -552,84 +484,6 @@ fun TextToImageScreen(
         }
     }
 
-    val promptField: @Composable (Modifier, Boolean) -> Unit = { m, fill ->
-        OutlinedTextField(
-            value = uiState.positivePrompt,
-            onValueChange = {
-                textToImageViewModel.onPositivePromptChange(it)
-                presetViewModel.clearActivePreset()
-            },
-            // Placeholder instead of a floating label, and no outline: the card is the frame,
-            // so the text sits centered in it (the label's notch pushed it down before)
-            placeholder = { Text(stringResource(R.string.hint_prompt)) },
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = Color.Transparent,
-                unfocusedBorderColor = Color.Transparent,
-                disabledBorderColor = Color.Transparent
-            ),
-            modifier = m.onFocusChanged { promptFocused = it.isFocused },
-            minLines = 3,
-            maxLines = if (fill) Int.MAX_VALUE else 4,
-            keyboardOptions = KeyboardOptions(autoCorrectEnabled = spellCheckEnabled),
-            visualTransformation = positivePromptTransformation
-        )
-    }
-
-    // Prompt presets (bookmark) and clear, in their own row under the prompt
-    val promptTools: @Composable () -> Unit = {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            PromptPresetDropdown(
-                favorites = presetUiState.favorites,
-                activePresetId = presetUiState.activePresetId,
-                currentPromptIsEmpty = uiState.positivePrompt.isEmpty(),
-                onPresetSelected = { presetViewModel.onPresetSelected(it) },
-                onOpenLibrary = { presetViewModel.showLibrary() },
-                onSaveCurrentPrompt = { presetViewModel.showSaveDialog(uiState.positivePrompt) },
-                onResetPrompt = { presetViewModel.resetPrompt() }
-            )
-            Spacer(Modifier.weight(1f))
-            IconButton(
-                onClick = { textToImageViewModel.onPositivePromptChange("") },
-                enabled = uiState.positivePrompt.isNotEmpty()
-            ) {
-                Icon(Icons.Default.Clear, contentDescription = stringResource(R.string.content_description_clear))
-            }
-        }
-    }
-
-    val generateRow: @Composable () -> Unit = {
-        Row(Modifier.fillMaxWidth().height(56.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            GenerationButton(
-                queueSize = queueState.totalQueueSize,
-                isExecuting = queueState.isExecuting,
-                isEnabled = uiState.positivePrompt.isNotBlank(),
-                isOfflineMode = isOfflineMode,
-                isFetching = uiState.isFetching,
-                isConnecting = isConnecting,
-                onGenerate = { generate(front = false) },
-                onCancelCurrent = { generationViewModel.cancelGeneration { } },
-                onAddToFrontOfQueue = { generate(front = true) },
-                onClearQueue = {
-                    generationViewModel.getClient()?.clearQueue { success ->
-                        val messageRes = if (success) R.string.msg_queue_cleared_success else R.string.error_queue_clear
-                        android.os.Handler(android.os.Looper.getMainLooper()).post {
-                            Toast.makeText(context, context.getString(messageRes), Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                },
-                modifier = Modifier.weight(1f)
-            )
-            // Gallery shortcut
-            OutlinedIconButton(
-                onClick = { mainNav?.onOpenGallery?.invoke() },
-                enabled = mainNav != null,
-                modifier = Modifier.size(56.dp)
-            ) {
-                Icon(Icons.Default.GridView, contentDescription = stringResource(R.string.nav_gallery))
-            }
-        }
-    }
-
     // Preview card shape: the selected resolution (falls back to the shown image, then square)
     val previewRatio = (if (caps.hasWidth && caps.hasHeight) ratioOf(uiState.width, uiState.height) else null)
         ?: uiState.previewBitmap?.let { it.width.toFloat() / it.height }
@@ -638,173 +492,73 @@ fun TextToImageScreen(
 
     // ---------- Layout ----------
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val isWide = maxWidth >= 600.dp
-
-        if (!isWide) {
-            // ===== Phone (folded) =====
-            Column(Modifier.fillMaxSize()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp)
-                ) {
-                    ModeMenuButton()
-                    Spacer(Modifier.weight(1f))
-                    serverMenu()
-                }
-                // Workflow and album on their own row (not enough width next to the mode button)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 8.dp)
-                ) {
-                    workflowDropdown(Modifier.weight(1f))
-                    albumDropdown()
-                }
-
-                Column(
-                    modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (!expandPrompt) {
-                        // Preview with overlays; its shape follows the selected resolution
-                        FitAspectBox(
-                            ratio = previewRatio,
-                            modifier = Modifier.weight(1f).fillMaxWidth().heightIn(min = 120.dp)
-                        ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainer)
-                                .clickable(enabled = uiState.previewBitmap != null) { openPreviewViewer() }
-                        ) {
-                            uiState.previewBitmap?.let { bmp ->
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = stringResource(R.string.content_description_generated_image),
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentScale = ContentScale.Fit
-                                )
-                            }
-                            ProgressPill(generationState.progress, generationState.maxProgress, Modifier.align(Alignment.TopStart).padding(10.dp), active = progressVisible, label = batchLabel)
-                        }
-                        }
-
-                        metaRow(Modifier)
-                        RecentResultsStrip(
-                            selectedKey = selectedRecent?.toCacheKey()?.keyString,
-                            onSelect = { showRecent(it) },
-                            showGalleryButton = false,
-                            album = currentAlbum
-                        )
-                    }
-
-                    GenCard(if (expandPrompt) Modifier.weight(1f).fillMaxWidth() else Modifier.fillMaxWidth()) {
-                        Column(
-                            (if (expandPrompt) Modifier.fillMaxSize() else Modifier.fillMaxWidth()).padding(4.dp),
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            promptField(
-                                if (expandPrompt) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth(),
-                                expandPrompt
-                            )
-                            promptTools()
-                        }
-                    }
-
-                    if (!expandPrompt) ratioRow()
-                    generateRow()
-                }
+    GenerationScreenLayout(
+        expandPrompt = expandPrompt,
+        previewRatio = previewRatio,
+        onPreviewClick = if (uiState.previewBitmap != null) openPreviewViewer else null,
+        progress = { m, translucent ->
+            ProgressPill(
+                generationState.progress, generationState.maxProgress, m,
+                translucent = translucent, active = progressVisible, label = batchLabel
+            )
+        },
+        workflowDropdown = workflowDropdown,
+        albumDropdown = albumDropdown,
+        serverMenu = serverMenu,
+        previewContent = {
+            // Preview; its card shape follows the selected resolution
+            uiState.previewBitmap?.let { bmp ->
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = stringResource(R.string.content_description_generated_image),
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Fit
+                )
             }
-        } else {
-            // ===== Wide (unfolded) =====
-            Row(
-                Modifier.fillMaxSize().padding(14.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                // Left: modes, image actions, image (keeps ratio), info + recent results
-                GenCard(Modifier.weight(1f).fillMaxHeight()) {
-                    Column(Modifier.fillMaxSize()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth().padding(14.dp)
-                        ) {
-                            ProgressPill(generationState.progress, generationState.maxProgress, translucent = false, active = progressVisible, label = batchLabel)
-                            Spacer(Modifier.width(12.dp))
-                            ModeTabs(Modifier.weight(1f))
-                        }
-                        HorizontalDivider()
-                        FitAspectBox(
-                            ratio = previewRatio,
-                            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 14.dp).padding(top = 14.dp),
-                            boxModifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.background)
-                                .clickable(enabled = uiState.previewBitmap != null) { openPreviewViewer() }
-                        ) {
-                            uiState.previewBitmap?.let { bmp ->
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = stringResource(R.string.content_description_generated_image),
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentScale = ContentScale.Fit
-                                )
-                            }
-                        }
-                        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            metaRow(Modifier)
-                            RecentResultsStrip(
-                                selectedKey = selectedRecent?.toCacheKey()?.keyString,
-                                onSelect = { showRecent(it) },
-                                showGalleryButton = false,
-                                album = currentAlbum
-                            )
-                        }
-                    }
-                }
-
-                // Right: workflow, prompt, all settings, ratio, generate
-                Column(
-                    Modifier.weight(0.85f).fillMaxHeight(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        workflowDropdown(Modifier.weight(1f))
-                        albumDropdown()
-                        serverMenu()
-                    }
-                    GenCard(Modifier.fillMaxWidth().weight(1f)) {
-                        Column(Modifier.fillMaxSize().padding(4.dp), verticalArrangement = Arrangement.Center) {
-                            promptField(Modifier.fillMaxWidth().weight(1f), true)
-                            promptTools()
-                        }
-                    }
-                    if (!expandPrompt) ratioRow()
-                    generateRow()
-                }
+        },
+        belowPreview = {
+            // Resolution / seed / workflow info on the left, image actions on the right
+            MetaActionsRow(info = if (uiState.previewBitmap != null) metaInfo else "") { imageActions() }
+            RecentResultsStrip(
+                selectedKey = selectedRecent?.toCacheKey()?.keyString,
+                onSelect = { showRecent(it) },
+                showGalleryButton = false,
+                album = currentAlbum
+            )
+        },
+        prompt = { fill ->
+            PromptCardContent(
+                value = uiState.positivePrompt,
+                onValueChange = {
+                    textToImageViewModel.onPositivePromptChange(it)
+                    presetViewModel.clearActivePreset()
+                },
+                fill = fill,
+                onFocusChanged = { promptFocused = it },
+                autoCorrect = spellCheckEnabled,
+                visualTransformation = positivePromptTransformation,
+                presetButton = { PromptPresetButton(presetViewModel, presetUiState, uiState.positivePrompt) }
+            )
+        },
+        settingsRow = { ratioRow() },
+        generateRow = {
+            GenerateWithGalleryRow {
+                GenerationButton(
+                    queueSize = queueState.totalQueueSize,
+                    isExecuting = queueState.isExecuting,
+                    isEnabled = uiState.positivePrompt.isNotBlank(),
+                    isOfflineMode = isOfflineMode,
+                    isFetching = uiState.isFetching,
+                    isConnecting = isConnecting,
+                    onGenerate = { generate(front = false) },
+                    onCancelCurrent = { generationViewModel.cancelGeneration { } },
+                    onAddToFrontOfQueue = { generate(front = true) },
+                    onClearQueue = { clearQueueWithToast(context, generationViewModel) },
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
-    }
-
-    // Parameter edit dialogs
-    when (editParam) {
-        "steps" -> EditValueDialog(stringResource(R.string.label_steps), uiState.steps, true,
-            { textToImageViewModel.onStepsChange(it); editParam = null }, { editParam = null })
-        "cfg" -> EditValueDialog(stringResource(R.string.label_cfg), uiState.cfg, true,
-            { textToImageViewModel.onCfgChange(it); editParam = null }, { editParam = null })
-        "seed" -> SeedDialog(uiState.randomSeed, uiState.seed,
-            onRandomToggle = textToImageViewModel::onRandomSeedToggle,
-            onSeedChange = textToImageViewModel::onSeedChange,
-            onDismiss = { editParam = null })
-        "sampler" -> PickOptionDialog(stringResource(R.string.label_sampler), uiState.availableSamplers, uiState.sampler,
-            { textToImageViewModel.onSamplerChange(it); editParam = null }, { editParam = null })
-    }
+    )
 
     if (showOptionsBottomSheet) {
         ModalBottomSheet(
@@ -820,36 +574,6 @@ fun TextToImageScreen(
         }
     }
 
-    // Prompt Library Dialog
-    if (presetUiState.showLibrarySideSheet) {
-        PromptLibraryDialog(
-            presets = presetViewModel.getFilteredPresets(),
-            availableTags = presetUiState.availableTags,
-            searchQuery = presetUiState.searchQuery,
-            selectedTags = presetUiState.selectedTags,
-            filterFavoritesOnly = presetUiState.filterFavoritesOnly,
-            activePresetId = presetUiState.activePresetId,
-            onSearchQueryChange = { presetViewModel.onSearchQueryChange(it) },
-            onTagToggle = { presetViewModel.onTagToggle(it) },
-            onToggleFavoritesFilter = { presetViewModel.onToggleFavoritesFilter() },
-            onPresetSelected = { presetViewModel.onPresetSelected(it) },
-            onToggleFavorite = { presetViewModel.onToggleFavorite(it) },
-            onEditPreset = { presetViewModel.showEditDialog(it) },
-            onDuplicatePreset = { presetViewModel.onDuplicatePreset(it) },
-            onDeletePreset = { presetViewModel.onDeletePreset(it) },
-            onDismiss = { presetViewModel.dismissLibrary() }
-        )
-    }
-
-    // Prompt Preset Save/Edit Dialog
-    if (presetUiState.showSaveDialog) {
-        PromptPresetDialog(
-            editingPreset = presetUiState.editingPreset,
-            currentPrompt = presetUiState.currentPromptForSave,
-            existingTags = presetUiState.availableTags,
-            isNameTaken = { name, excludeId -> presetViewModel.isNameTaken(name, excludeId) },
-            onDismiss = { presetViewModel.dismissSaveDialog() },
-            onSave = { name, prompt, tags -> presetViewModel.onSavePreset(name, prompt, tags) }
-        )
-    }
+    // Prompt library and preset save/edit dialogs
+    PromptPresetDialogs(presetViewModel, presetUiState)
 }

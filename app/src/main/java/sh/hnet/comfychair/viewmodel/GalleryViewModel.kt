@@ -43,10 +43,12 @@ class GalleryViewModel : ViewModel() {
             Triple(items, trashed, library)
         },
         combine(AlbumRepository.albums, AlbumRepository.currentAlbumId) { albums, id -> albums to id },
-        combine(repository.isLoading, repository.isManualRefreshing) { loading, refreshing -> loading to refreshing },
+        combine(repository.isLoading, repository.isManualRefreshing, repository.canEditFiles) { loading, refreshing, canEdit ->
+            Triple(loading, refreshing, canEdit)
+        },
         view
-    ) { (items, trashed, library), (albums, albumId), (loading, refreshing), view ->
-        buildGalleryUiState(GallerySource(items, trashed, library, albums, albumId, loading, refreshing), view)
+    ) { (items, trashed, library), (albums, albumId), (loading, refreshing, canEdit), view ->
+        buildGalleryUiState(GallerySource(items, trashed, library, albums, albumId, loading, refreshing, canEdit), view)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, GalleryUiState())
 
     private val _events = MutableSharedFlow<GalleryEvent>()
@@ -54,6 +56,16 @@ class GalleryViewModel : ViewModel() {
 
     private fun toast(messageResId: Int) {
         viewModelScope.launch { _events.emit(GalleryEvent.ShowToast(messageResId)) }
+    }
+
+    /**
+     * Moving, deleting and folder changes need the PC (connected, ComfyMobile extension);
+     * otherwise the gallery is read-only. Tells the user when it isn't possible.
+     */
+    private fun canEditFiles(): Boolean {
+        if (repository.canEditFiles.value) return true
+        toast(R.string.msg_gallery_needs_connection)
+        return false
     }
 
     fun initialize(context: Context) {
@@ -85,6 +97,28 @@ class GalleryViewModel : ViewModel() {
         if (!repository.hasData()) repository.refresh()
     }
 
+    /** The gallery came to the front: pick up what changed on the PC. */
+    fun onResume() = repository.refreshIfStale()
+
+    /** Make the phone match the PC (images and folders deleted there are removed here too). */
+    fun syncWithPc() {
+        if (view.value.isMoving) return
+        clearSelection()
+        viewModelScope.launch {
+            view.update { it.copy(isMoving = true) }
+            val result = try {
+                repository.syncWithPc()
+            } finally {
+                view.update { it.copy(isMoving = false) }
+            }
+            toast(when (result) {
+                GalleryRepository.SyncResult.DONE -> R.string.msg_sync_pc_done
+                GalleryRepository.SyncResult.FAILED -> R.string.msg_sync_pc_failed
+                GalleryRepository.SyncResult.NEEDS_EXTENSION -> R.string.msg_sync_pc_needs_extension
+            })
+        }
+    }
+
     /** (Re)load albums for the current server. Safe to call often. */
     fun reloadAlbums() {
         appContext?.let { AlbumRepository.ensureLoaded(it) }
@@ -106,16 +140,16 @@ class GalleryViewModel : ViewModel() {
 
     fun setSection(section: GallerySection) {
         clearSelection()
-        // Leaving an album (to Photos or the trash) deselects it, also for generation
+        // Leaving an album (to Photos or the trash) deselects it (generation target stays)
         if (section != GallerySection.ALBUMS) AlbumRepository.select(null)
-        view.update { it.copy(section = section, isMoveMode = false, movingKey = null) }
+        view.update { it.copy(section = section, isMoveMode = false) }
     }
 
-    /** Open an album (null = back to the album list). Also selects it for generation. */
+    /** Open an album (null = back to the album list). Does not change the generation target. */
     fun selectAlbum(albumId: String?) {
         clearSelection()
         AlbumRepository.select(albumId)
-        view.update { it.copy(isMoveMode = false, movingKey = null) }
+        view.update { it.copy(isMoveMode = false) }
         if (albumId != null) view.update { it.copy(section = GallerySection.ALBUMS) }
     }
 
@@ -127,7 +161,7 @@ class GalleryViewModel : ViewModel() {
     /** Sort the items shown: in an open album only that album, else the gallery. */
     fun setSortOrder(order: GallerySortOrder) {
         // Items can only be moved when sorted by date
-        if (!order.byDate) view.update { it.copy(isMoveMode = false, movingKey = null) }
+        if (!order.byDate) view.update { it.copy(isMoveMode = false) }
         val album = uiState.value.selectedAlbum?.takeIf { uiState.value.isInAlbum }
         if (album != null) {
             AlbumRepository.setItemSort(album.id, order.name)
@@ -144,76 +178,37 @@ class GalleryViewModel : ViewModel() {
 
     // Move mode
 
-    /** Turn move mode on/off. In move mode a tap picks an image and arrows on it move it. */
+    /** Turn move mode on/off. In move mode images are held and dragged to a new place. */
     fun toggleMoveMode() {
         view.update {
-            it.copy(isMoveMode = !it.isMoveMode, movingKey = null, selection = emptySet(), isSelectionMode = false)
+            it.copy(isMoveMode = !it.isMoveMode, selection = emptySet(), isSelectionMode = false)
         }
-    }
-
-    /** Pick the image to move (tapping it again puts it down). */
-    fun pickForMove(key: String) {
-        view.update { it.copy(movingKey = if (it.movingKey == key) null else key) }
-    }
-
-    /**
-     * Move the picked image one place earlier or later ([forward]) in the shown list. Next to an
-     * image of another day it first moves onto that day (its place in the list stays the same).
-     */
-    fun moveStep(forward: Boolean) {
-        val state = uiState.value
-        val key = state.movingKey ?: return
-        if (!state.sortOrder.byDate) return
-        val shown = state.items
-        val index = shown.indexOfFirst { it.key == key }
-        val neighbourIndex = if (forward) index + 1 else index - 1
-        if (index < 0 || neighbourIndex !in shown.indices) return
-        val item = shown[index]
-        val neighbour = shown[neighbourIndex]
-        if (neighbour.timestamp <= 0) return
-        if (item.timestamp > 0 && sameDay(item.timestamp, neighbour.timestamp)) {
-            moveItem(key, neighbour.key)
-        } else {
-            val changes = datesForMove(shown.map { it.timestamp }, index, neighbourIndex, dateStep(state.sortOrder))
-            repository.setDates(changes.entries.associate { (i, time) -> shown[i].libraryId to time })
-        }
-    }
-
-    private fun sameDay(a: Long, b: Long): Boolean {
-        val zone = java.time.ZoneId.systemDefault()
-        fun day(t: Long) = java.time.Instant.ofEpochMilli(t).atZone(zone).toLocalDate()
-        return day(a) == day(b)
     }
 
     /** How the date changes going down the list */
     private fun dateStep(order: GallerySortOrder) = if (order == GallerySortOrder.NEWEST) -1L else 1L
 
     /**
-     * Move [fromKey] to where [toKey] is in the shown list (sorted by date) by giving it a new
-     * date between its new neighbours, on [toKey]'s day. The new date is kept in the app and
-     * wins over the server's, so the item stays there in every view.
+     * Put image [key] right after (or before) [anchorKey] in the shown list (sorted by date) by
+     * giving it a new date between its new neighbours, on [anchorKey]'s day. The new date is kept
+     * in the app and wins over the server's, so the item stays there in every view.
+     * @return false if nothing changed
      */
-    private fun moveItem(fromKey: String, toKey: String) {
-        if (fromKey == toKey) return
+    fun moveItem(key: String, anchorKey: String, after: Boolean): Boolean {
         val state = uiState.value
-        if (!state.sortOrder.byDate) return
-        val shown = state.items
-        val fromIndex = shown.indexOfFirst { it.key == fromKey }
-        val toIndex = shown.indexOfFirst { it.key == toKey }
-        if (fromIndex < 0 || toIndex < 0) return
+        if (!state.sortOrder.byDate) return false
+        val list = state.items.toMutableList()
+        val moved = list.removeAt(list.indexOfFirst { it.key == key }.also { if (it < 0) return false })
+        val anchor = list.indexOfFirst { it.key == anchorKey }
         // Nothing to put it next to on an item without a date
-        if (shown[toIndex].timestamp <= 0) return
-
-        // Moving down lands after the target, moving up lands before it
-        val list = shown.toMutableList()
-        val moved = list.removeAt(fromIndex)
-        val targetPos = list.indexOfFirst { it.key == toKey }
-        val down = fromIndex < toIndex
-        val pos = if (down) targetPos + 1 else targetPos
+        if (anchor < 0 || list[anchor].timestamp <= 0) return false
+        val pos = if (after) anchor + 1 else anchor
         list.add(pos, moved)
 
-        val changes = datesForMove(list.map { it.timestamp }, pos, if (down) pos - 1 else pos + 1, dateStep(state.sortOrder))
+        val changes = datesForMove(list.map { it.timestamp }, pos, if (after) pos - 1 else pos + 1, dateStep(state.sortOrder))
+        if (changes.isEmpty()) return false
         repository.setDates(changes.entries.associate { (i, time) -> list[i].libraryId to time })
+        return true
     }
 
     /** Dragging an album switches to the custom order, starting from the order shown. */
@@ -298,7 +293,7 @@ class GalleryViewModel : ViewModel() {
      * their files are moved into it.
      */
     fun createAlbum(name: String) {
-        if (AlbumRepository.folderName(name).isEmpty()) return
+        if (AlbumRepository.folderName(name).isEmpty() || !canEditFiles()) return
         val selected = takeSelection()
         if (selected.isEmpty()) viewModelScope.launch { AlbumRepository.create(name, selected) }
         else runMove(R.string.msg_moved_to_album) { AlbumRepository.create(name, selected) }
@@ -306,6 +301,7 @@ class GalleryViewModel : ViewModel() {
 
     /** Add the selection to an album; for a folder album the files are moved into its folder. */
     fun addSelectedToAlbum(albumId: String) {
+        if (!canEditFiles()) return
         val selected = takeSelection()
         if (selected.isEmpty()) return
         val message = if (AlbumRepository.isFolder(albumId)) R.string.msg_moved_to_album else R.string.msg_added_to_album
@@ -314,6 +310,7 @@ class GalleryViewModel : ViewModel() {
 
     /** Remove the selection from an album; for a folder album the files go back to the output folder itself. */
     fun removeSelectedFromAlbum(albumId: String) {
+        if (!canEditFiles()) return
         val selected = takeSelection()
         if (selected.isEmpty()) return
         runMove(R.string.msg_removed_from_album) { AlbumRepository.removeItems(albumId, selected) }
@@ -328,20 +325,30 @@ class GalleryViewModel : ViewModel() {
     }
 
     /** Rename an album; for a folder album its files are moved into the renamed folder. */
-    fun renameAlbum(albumId: String, name: String) =
+    fun renameAlbum(albumId: String, name: String) {
+        if (!canEditFiles()) return
         runFolderMove(R.string.msg_album_renamed) { AlbumRepository.rename(albumId, name) }
+    }
 
     /**
      * Deletes only the album; the items stay in the gallery
      * (a folder album's files go back to the output folder itself).
      */
-    fun deleteAlbum(albumId: String) =
+    fun deleteAlbum(albumId: String) {
+        if (!canEditFiles()) return
         runFolderMove(R.string.msg_album_deleted) { AlbumRepository.delete(albumId) }
+    }
 
     /**
      * Hide an album from the album list, or show it again. Hiding the open album goes back to
      * the album list (unless hidden albums are shown).
      */
+    /** Don't keep this folder's items on the phone, or keep them again. */
+    fun setAlbumNoCache(albumId: String, noCache: Boolean) {
+        AlbumRepository.setNoCache(albumId, noCache)
+        toast(if (noCache) R.string.msg_album_no_cache else R.string.msg_album_cache)
+    }
+
     fun setAlbumHidden(albumId: String, hidden: Boolean) {
         AlbumRepository.setHidden(albumId, hidden)
         if (hidden && !view.value.showHiddenAlbums && AlbumRepository.currentAlbumId.value == albumId) selectAlbum(null)
@@ -357,6 +364,7 @@ class GalleryViewModel : ViewModel() {
 
     /** Look for images in the output folder itself that are also in an album; asks to confirm. */
     fun findDuplicates() {
+        if (!canEditFiles()) return
         viewModelScope.launch {
             view.update { it.copy(isMoving = true) }
             val (result, found) = try {
@@ -379,6 +387,7 @@ class GalleryViewModel : ViewModel() {
 
     /** Delete the root copies found by [findDuplicates]; the album copies stay. */
     fun deleteDuplicates() {
+        if (!canEditFiles()) return dismissDuplicates()
         val duplicates = view.value.rootDuplicates ?: return
         view.update { it.copy(rootDuplicates = null, isMoving = true) }
         viewModelScope.launch {
@@ -395,6 +404,7 @@ class GalleryViewModel : ViewModel() {
 
     /** Move the selected items to the trash (their files into output/_trash, with the extension). */
     fun deleteSelected() {
+        if (!canEditFiles()) return
         val selected = takeSelection()
         if (selected.isEmpty()) return
         runMove(R.string.msg_moved_to_trash) { repository.moveToTrash(selected) }
@@ -402,12 +412,14 @@ class GalleryViewModel : ViewModel() {
 
     /** Restore the selected items (their files back to their folders). */
     fun restoreSelected() {
+        if (!canEditFiles()) return
         val selected = takeSelection()
         if (selected.isEmpty()) return
         runMove(R.string.msg_restored_from_trash) { repository.restoreFromTrash(selected) }
     }
 
     fun deleteSelectedPermanently() {
+        if (!canEditFiles()) return
         val selected = takeSelection()
         if (selected.isEmpty()) return
         viewModelScope.launch {
@@ -417,6 +429,7 @@ class GalleryViewModel : ViewModel() {
     }
 
     fun emptyTrash() {
+        if (!canEditFiles()) return
         val trashed = repository.trashedItems.value
         if (trashed.isEmpty()) return
         clearSelection()

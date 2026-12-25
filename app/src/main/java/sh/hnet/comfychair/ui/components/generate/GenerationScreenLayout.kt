@@ -217,7 +217,8 @@ fun ColumnScope.PromptCardContent(
     onFocusChanged: (Boolean) -> Unit,
     autoCorrect: Boolean,
     visualTransformation: VisualTransformation,
-    presetButton: @Composable () -> Unit
+    presetButton: @Composable () -> Unit,
+    onClear: () -> Unit = { onValueChange("") }
 ) {
     OutlinedTextField(
         value = value,
@@ -238,7 +239,7 @@ fun ColumnScope.PromptCardContent(
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         presetButton()
         Spacer(Modifier.weight(1f))
-        IconButton(onClick = { onValueChange("") }, enabled = value.isNotEmpty()) {
+        IconButton(onClick = onClear, enabled = value.isNotEmpty()) {
             Icon(Icons.Default.Clear, contentDescription = stringResource(R.string.content_description_clear))
         }
     }

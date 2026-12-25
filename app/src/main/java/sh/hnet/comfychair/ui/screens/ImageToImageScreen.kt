@@ -1,5 +1,14 @@
 package sh.hnet.comfychair.ui.screens
 
+import sh.hnet.comfychair.ui.components.generate.PromptPresetButton
+import sh.hnet.comfychair.ui.components.generate.PromptPresetDialogs
+import sh.hnet.comfychair.ui.components.generate.PromptPresetEffects
+import sh.hnet.comfychair.ui.components.generate.clearQueueWithToast
+import sh.hnet.comfychair.ui.components.generate.handleGenerationResult
+import sh.hnet.comfychair.ui.components.generate.openGalleryItemInViewer
+import sh.hnet.comfychair.ui.components.generate.openWorkflowEditor
+import sh.hnet.comfychair.ui.components.generate.rememberExpandPrompt
+import sh.hnet.comfychair.ui.components.generate.rememberPromptSpellCheckEnabled
 import androidx.compose.material.icons.filled.LayersClear
 import sh.hnet.comfychair.ui.components.generate.WorkflowSplitDropdown
 import sh.hnet.comfychair.ui.components.generate.SourceResultToggle
@@ -51,9 +60,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -101,7 +107,6 @@ import sh.hnet.comfychair.ui.components.shared.rememberSpellCheckVisualTransform
 import sh.hnet.comfychair.ui.theme.Dimensions
 import sh.hnet.comfychair.storage.AppSettings
 import sh.hnet.comfychair.ui.components.GenerationButton
-import sh.hnet.comfychair.ui.components.GenerationProgressBar
 import sh.hnet.comfychair.ui.components.config.ConfigBottomSheetContent
 import sh.hnet.comfychair.ui.components.config.UnifiedCallbacks
 import sh.hnet.comfychair.ui.components.config.toBottomSheetConfig
@@ -115,7 +120,6 @@ import sh.hnet.comfychair.viewmodel.ImageToImageViewModel
 import sh.hnet.comfychair.viewmodel.PromptPresetEvent
 import sh.hnet.comfychair.viewmodel.PromptPresetViewModel
 import sh.hnet.comfychair.viewmodel.MediaViewerItem
-import sh.hnet.comfychair.ui.components.generate.WorkflowChip
 import sh.hnet.comfychair.ui.components.generate.RecentResultsStrip
 import sh.hnet.comfychair.ui.components.generate.ModeMenuButton
 
@@ -132,7 +136,6 @@ fun ImageToImageScreen(
 
     // Prompt preset ViewModel
     val presetViewModel: PromptPresetViewModel = viewModel()
-    val lifecycleOwner = LocalLifecycleOwner.current
 
     // State and effects
     // Collect state
@@ -148,45 +151,18 @@ fun ImageToImageScreen(
         presetViewModel.initialize(context, ScreenType.IMAGE_TO_IMAGE)
     }
 
-    // Refresh presets when screen resumes (catches external changes from Media Viewer)
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                presetViewModel.refreshPresets()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
-    }
-
     // Check if THIS screen owns the currently executing job (for progress bar)
     val isThisScreenExecuting = queueState.executingOwnerId == ImageToImageViewModel.OWNER_ID
 
     // Check offline mode
     val isOfflineMode = remember { AppSettings.isOfflineMode(context) }
-    var spellCheckEnabled by remember { mutableStateOf(AppSettings.isPromptSpellCheckEnabled(context)) }
-    var promptExpandEnabled by remember { mutableStateOf(AppSettings.isPromptExpandEnabled(context)) }
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                spellCheckEnabled = AppSettings.isPromptSpellCheckEnabled(context)
-                promptExpandEnabled = AppSettings.isPromptExpandEnabled(context)
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
+    val spellCheckEnabled = rememberPromptSpellCheckEnabled()
     val positivePromptTransformation = rememberSpellCheckVisualTransformation(
         text = uiState.positivePrompt,
         enabled = spellCheckEnabled
     )
-    val imeHeight = WindowInsets.ime.getBottom(LocalDensity.current)
-    var prevImeHeight by remember { mutableStateOf(imeHeight) }
-    SideEffect { prevImeHeight = imeHeight }
     var promptFocused by remember { mutableStateOf(false) }
-    val expandPrompt = promptFocused && imeHeight > 0 && imeHeight >= prevImeHeight
+    val expandPrompt = rememberExpandPrompt(promptFocused)
 
     var showOptionsSheet by remember { mutableStateOf(false) }
 
@@ -230,25 +206,12 @@ fun ImageToImageScreen(
         }
     }
 
-    // Preset event handling
-    LaunchedEffect(Unit) {
-        presetViewModel.events.collect { event ->
-            when (event) {
-                is PromptPresetEvent.PresetApplied -> {
-                    imageToImageViewModel.onPositivePromptChange(event.prompt)
-                }
-                is PromptPresetEvent.ShowToast -> {
-                    Toast.makeText(context, context.getString(event.messageResId), Toast.LENGTH_SHORT).show()
-                }
-                is PromptPresetEvent.MaxFavoritesReached -> {
-                    Toast.makeText(context, context.getString(R.string.prompt_preset_max_favorites), Toast.LENGTH_SHORT).show()
-                }
-                is PromptPresetEvent.ResetPrompt -> {
-                    imageToImageViewModel.resetPromptToDefault()
-                }
-            }
-        }
-    }
+    // Preset refresh on resume + preset event handling
+    PromptPresetEffects(
+        presetViewModel = presetViewModel,
+        onPresetApplied = { imageToImageViewModel.onPositivePromptChange(it) },
+        onResetPrompt = { imageToImageViewModel.resetPromptToDefault() }
+    )
 
     // Register event handler when screen is active
     DisposableEffect(Unit) {
@@ -285,11 +248,7 @@ fun ImageToImageScreen(
 
     fun generate(front: Boolean) {
         scope.launch {
-            // In inpainting mode, require mask
-            if (uiState.mode == ImageToImageMode.INPAINTING && !imageToImageViewModel.hasMask()) {
-                Toast.makeText(context, context.getString(R.string.hint_paint_mask), Toast.LENGTH_SHORT).show()
-                return@launch
-            }
+            // Mask is optional: without one the whole image is re-sampled (img2img)
             val workflowJson = imageToImageViewModel.prepareWorkflow()
             if (workflowJson == null) {
                 Toast.makeText(context, context.getString(R.string.error_generation_failed), Toast.LENGTH_SHORT).show()
@@ -300,14 +259,7 @@ fun ImageToImageScreen(
                 ImageToImageViewModel.OWNER_ID,
                 front = front
             ) { success, promptId, errorMessage ->
-                if (success && promptId != null) AlbumRepository.addPromptToCurrent(promptId)
-                if (!success) {
-                    Toast.makeText(
-                        context,
-                        errorMessage ?: context.getString(R.string.error_generation_failed),
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
+                handleGenerationResult(context, success, promptId, errorMessage)
             }
         }
     }
@@ -377,11 +329,10 @@ fun ImageToImageScreen(
         },
         workflowDropdown = { m ->
             WorkflowSplitDropdown(
-                workflows = if (isEditing) uiState.editingWorkflows.map { it.name } else uiState.availableWorkflows.map { it.name },
+                // One merged list - the selected workflow decides img2img/inpainting vs editing
+                workflows = uiState.availableWorkflows.map { it.name } + uiState.editingWorkflows.map { it.name },
                 selected = if (isEditing) uiState.selectedEditingWorkflow else uiState.selectedWorkflow,
-                onSelect = {
-                    if (isEditing) imageToImageViewModel.onEditingWorkflowChange(it) else imageToImageViewModel.onWorkflowChange(it)
-                },
+                onSelect = { imageToImageViewModel.onAnyWorkflowChange(it) },
                 onSettings = { showOptionsSheet = true },
                 settingsDescription = stringResource(R.string.button_options),
                 modifier = m
@@ -446,19 +397,7 @@ fun ImageToImageScreen(
             )
             RecentResultsStrip(
                 selectedKey = null,
-                onSelect = { item ->
-                    context.startActivity(
-                        MediaViewerActivity.createPreviewIntent(
-                            context = context,
-                            hostname = generationViewModel.getHostname(),
-                            port = generationViewModel.getPort(),
-                            bitmap = null,
-                            filename = item.filename,
-                            subfolder = item.subfolder,
-                            type = item.type
-                        )
-                    )
-                },
+                onSelect = { item -> openGalleryItemInViewer(context, generationViewModel, item) },
                 showGalleryButton = false,
                 album = currentAlbum
             )
@@ -474,37 +413,8 @@ fun ImageToImageScreen(
                 onFocusChanged = { promptFocused = it },
                 autoCorrect = spellCheckEnabled,
                 visualTransformation = positivePromptTransformation,
-                presetButton = {
-                    PromptPresetDropdown(
-                        favorites = presetUiState.favorites,
-                        activePresetId = presetUiState.activePresetId,
-                        currentPromptIsEmpty = uiState.positivePrompt.isEmpty(),
-                        onPresetSelected = { presetViewModel.onPresetSelected(it) },
-                        onOpenLibrary = { presetViewModel.showLibrary() },
-                        onSaveCurrentPrompt = { presetViewModel.showSaveDialog(uiState.positivePrompt) },
-                        onResetPrompt = { presetViewModel.resetPrompt() }
-                    )
-                }
+                presetButton = { PromptPresetButton(presetViewModel, presetUiState, uiState.positivePrompt) }
             )
-        },
-        settingsRow = {
-            // Editing (whole image) / Inpainting (masked area)
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                SegmentedButton(
-                    selected = uiState.mode == ImageToImageMode.EDITING,
-                    onClick = { imageToImageViewModel.onModeChange(ImageToImageMode.EDITING) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
-                ) {
-                    Text(stringResource(R.string.option_mode_editing))
-                }
-                SegmentedButton(
-                    selected = uiState.mode == ImageToImageMode.INPAINTING,
-                    onClick = { imageToImageViewModel.onModeChange(ImageToImageMode.INPAINTING) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
-                ) {
-                    Text(stringResource(R.string.option_mode_inpainting))
-                }
-            }
         },
         generateRow = {
             GenerateWithGalleryRow {
@@ -521,14 +431,7 @@ fun ImageToImageScreen(
                     onGenerate = { generate(front = false) },
                     onCancelCurrent = { generationViewModel.cancelGeneration { } },
                     onAddToFrontOfQueue = { generate(front = true) },
-                    onClearQueue = {
-                        generationViewModel.getClient()?.clearQueue { success ->
-                            val messageRes = if (success) R.string.msg_queue_cleared_success else R.string.error_queue_clear
-                            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                Toast.makeText(context, context.getString(messageRes), Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    },
+                    onClearQueue = { clearQueueWithToast(context, generationViewModel) },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -552,26 +455,14 @@ fun ImageToImageScreen(
                     onReferenceImage2Change = { uri -> imageToImageViewModel.onReferenceImage2Change(context, uri) },
                     onClearReferenceImage2 = imageToImageViewModel::onClearReferenceImage2,
                     // Inpainting workflow callback
-                    onWorkflowChange = imageToImageViewModel::onWorkflowChange,
+                    onWorkflowChange = imageToImageViewModel::onAnyWorkflowChange,
                     onViewWorkflow = {
-                        val workflowId = uiState.availableWorkflows
-                            .find { it.name == uiState.selectedWorkflow }?.id
-                        if (workflowId != null) {
-                            context.startActivity(
-                                WorkflowEditorActivity.createIntent(context, workflowId)
-                            )
-                        }
+                        openWorkflowEditor(context, uiState.availableWorkflows.find { it.name == uiState.selectedWorkflow }?.id)
                     },
                     // Editing workflow callback
-                    onEditingWorkflowChange = imageToImageViewModel::onEditingWorkflowChange,
+                    onEditingWorkflowChange = imageToImageViewModel::onAnyWorkflowChange,
                     onViewEditingWorkflow = {
-                        val workflowId = uiState.editingWorkflows
-                            .find { it.name == uiState.selectedEditingWorkflow }?.id
-                        if (workflowId != null) {
-                            context.startActivity(
-                                WorkflowEditorActivity.createIntent(context, workflowId)
-                            )
-                        }
+                        openWorkflowEditor(context, uiState.editingWorkflows.find { it.name == uiState.selectedEditingWorkflow }?.id)
                     },
                     // Negative prompt
                     onNegativePromptChange = imageToImageViewModel::onNegativePromptChange,
@@ -665,36 +556,6 @@ fun ImageToImageScreen(
         }
     }
 
-    // Prompt Library Dialog
-    if (presetUiState.showLibrarySideSheet) {
-        PromptLibraryDialog(
-            presets = presetViewModel.getFilteredPresets(),
-            availableTags = presetUiState.availableTags,
-            searchQuery = presetUiState.searchQuery,
-            selectedTags = presetUiState.selectedTags,
-            filterFavoritesOnly = presetUiState.filterFavoritesOnly,
-            activePresetId = presetUiState.activePresetId,
-            onSearchQueryChange = { presetViewModel.onSearchQueryChange(it) },
-            onTagToggle = { presetViewModel.onTagToggle(it) },
-            onToggleFavoritesFilter = { presetViewModel.onToggleFavoritesFilter() },
-            onPresetSelected = { presetViewModel.onPresetSelected(it) },
-            onToggleFavorite = { presetViewModel.onToggleFavorite(it) },
-            onEditPreset = { presetViewModel.showEditDialog(it) },
-            onDuplicatePreset = { presetViewModel.onDuplicatePreset(it) },
-            onDeletePreset = { presetViewModel.onDeletePreset(it) },
-            onDismiss = { presetViewModel.dismissLibrary() }
-        )
-    }
-
-    // Prompt Preset Save/Edit Dialog
-    if (presetUiState.showSaveDialog) {
-        PromptPresetDialog(
-            editingPreset = presetUiState.editingPreset,
-            currentPrompt = presetUiState.currentPromptForSave,
-            existingTags = presetUiState.availableTags,
-            isNameTaken = { name, excludeId -> presetViewModel.isNameTaken(name, excludeId) },
-            onDismiss = { presetViewModel.dismissSaveDialog() },
-            onSave = { name, prompt, tags -> presetViewModel.onSavePreset(name, prompt, tags) }
-        )
-    }
+    // Prompt library and preset save/edit dialogs
+    PromptPresetDialogs(presetViewModel, presetUiState)
 }

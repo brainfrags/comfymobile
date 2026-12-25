@@ -14,9 +14,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -71,12 +68,6 @@ fun ConfigBottomSheetContent(
             // 2. ITI Reference Images (if applicable)
             config.itiConfig?.let { itiConfig ->
                 ReferenceImagesSection(itiConfig)
-            }
-
-            // 3. ITI Mode Selector (if applicable)
-            config.itiConfig?.let { itiConfig ->
-                ModeSelector(itiConfig)
-                Spacer(modifier = Modifier.height(16.dp))
             }
 
             // 4. Workflow Dropdown
@@ -141,22 +132,6 @@ private fun ReferenceImagesSection(itiConfig: ItiConfig) {
             }
         }
         Spacer(modifier = Modifier.height(16.dp))
-    }
-}
-
-@Composable
-private fun ModeSelector(itiConfig: ItiConfig) {
-    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-        SegmentedButton(
-            selected = itiConfig.mode == ImageToImageMode.EDITING,
-            onClick = { itiConfig.onModeChange(ImageToImageMode.EDITING) },
-            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
-        ) { Text(stringResource(R.string.option_mode_editing)) }
-        SegmentedButton(
-            selected = itiConfig.mode == ImageToImageMode.INPAINTING,
-            onClick = { itiConfig.onModeChange(ImageToImageMode.INPAINTING) },
-            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
-        ) { Text(stringResource(R.string.option_mode_inpainting)) }
     }
 }
 

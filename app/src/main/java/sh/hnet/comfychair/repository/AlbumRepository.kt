@@ -38,6 +38,7 @@ import sh.hnet.comfychair.storage.GalleryLibrary
  */
 object AlbumRepository {
     const val FOLDER_PREFIX = "folder:"
+    private const val MAX_MOVE_ATTEMPTS = 3
 
     fun isFolder(albumId: String) = albumId.startsWith(FOLDER_PREFIX)
     fun folderOf(albumId: String) = albumId.removePrefix(FOLDER_PREFIX)
@@ -68,14 +69,14 @@ object AlbumRepository {
     val currentAlbumId: StateFlow<String?> = _currentAlbumId.asStateFlow()
 
     /**
-     * Album selected last. Kept when the gallery leaves the album (back to Photos), so new
-     * images still go there; only choosing "no folder" on a generation screen clears it.
+     * Album new images go into, chosen only on a generation screen. Browsing albums in the
+     * gallery does not change it.
      */
     private val _lastAlbumId = MutableStateFlow<String?>(null)
 
-    /** Album new images go into: the selected one, else the one selected last (null = none). */
-    val targetAlbumId: StateFlow<String?> = combine(_currentAlbumId, _lastAlbumId, albums) { current, last, all ->
-        current ?: last?.takeIf { id -> all.any { it.id == id } }
+    /** Album new images go into (null = none). */
+    val targetAlbumId: StateFlow<String?> = combine(_lastAlbumId, albums) { last, all ->
+        last?.takeIf { id -> all.any { it.id == id } }
     }.stateIn(scope, SharingStarted.Eagerly, null)
 
     private var appContext: Context? = null
@@ -119,26 +120,21 @@ object AlbumRepository {
         // Folder albums are only known once the gallery has loaded, so keep a folder selection as is
         _currentAlbumId.value = AppSettings.getCurrentAlbumId(ctx, id)
             ?.takeIf { a -> isFolder(a) || loaded.any { it.id == a } }
-        _lastAlbumId.value = (AppSettings.getLastAlbumId(ctx, id) ?: _currentAlbumId.value)
+        _lastAlbumId.value = AppSettings.getLastAlbumId(ctx, id)
             ?.takeIf { a -> isFolder(a) || loaded.any { it.id == a } }
     }
 
     fun select(albumId: String?) {
         val id = albumId?.takeIf { a -> isFolder(a) || _localAlbums.value.any { it.id == a } }
         _currentAlbumId.value = id
-        if (id != null) setLast(id)
         val ctx = appContext ?: return
         val server = serverId ?: return
         AppSettings.setCurrentAlbumId(ctx, server, id)
     }
 
-    /**
-     * Choose where new images go (generation screens). Unlike [select], choosing none also
-     * forgets the last album, so new images stay out of every album.
-     */
+    /** Choose where new images go (generation screens). Does not change the gallery's album. */
     fun selectTarget(albumId: String?) {
-        select(albumId)
-        if (albumId == null) setLast(null)
+        setLast(albumId?.takeIf { a -> isFolder(a) || _localAlbums.value.any { it.id == a } })
     }
 
     private fun setLast(albumId: String?) {
@@ -223,7 +219,7 @@ object AlbumRepository {
      * @return null if no files were moved (app-only album)
      */
     suspend fun delete(albumId: String): Int? {
-        gallery.updateLibrary { lib -> lib.copy(hiddenAlbums = lib.hiddenAlbums - albumId, albumSorts = lib.albumSorts - albumId) }
+        gallery.updateLibrary { lib -> lib.copy(hiddenAlbums = lib.hiddenAlbums - albumId, albumSorts = lib.albumSorts - albumId, noCacheAlbums = lib.noCacheAlbums - albumId) }
         if (!isFolder(albumId)) {
             updateLocal { list -> list.filterNot { it.id == albumId } }
             return null
@@ -250,6 +246,14 @@ object AlbumRepository {
         }
     }
 
+    /** Keep a folder's items off the phone (copies already there are removed), or keep them again. */
+    fun setNoCache(albumId: String, noCache: Boolean) {
+        gallery.updateLibrary { lib ->
+            lib.copy(noCacheAlbums = if (noCache) lib.noCacheAlbums + albumId else lib.noCacheAlbums - albumId)
+        }
+        gallery.requestLocalSync()
+    }
+
     /** Sort the items of an album by [sortOrder] (a sort order name), or null to follow the gallery's. */
     fun setItemSort(albumId: String, sortOrder: String?) {
         gallery.updateLibrary { lib ->
@@ -262,6 +266,7 @@ object AlbumRepository {
         albumOrder = albumOrder.map { if (it == oldId) newId else it },
         covers = covers[oldId]?.let { (covers - oldId) + (newId to it) } ?: covers,
         hiddenAlbums = if (oldId in hiddenAlbums) hiddenAlbums - oldId + newId else hiddenAlbums,
+        noCacheAlbums = if (oldId in noCacheAlbums) noCacheAlbums - oldId + newId else noCacheAlbums,
         albumSorts = albumSorts[oldId]?.let { (albumSorts - oldId) + (newId to it) } ?: albumSorts
     )
 
@@ -307,17 +312,38 @@ object AlbumRepository {
 
     private var pendingMovesJob: Job? = null
 
-    /** Move newly generated items into the album folder that was selected when they were queued. */
-    internal fun processPendingMoves() {
+    // Folder -> failed attempts to move new items into it (a file can still be in use)
+    private val failedMoves = HashMap<String, Int>()
+
+    /**
+     * Move newly generated items into the album folder that was selected when they were queued.
+     * @return true if items are being moved: they must not be downloaded meanwhile, as Windows
+     *   can't move a file that is being read. The local sync runs once they are moved.
+     */
+    internal fun processPendingMoves(): Boolean {
+        if (pendingMovesJob?.isActive == true) return true
         val pending = gallery.library.value.pendingMoves
-        if (pending.isEmpty() || pendingMovesJob?.isActive == true) return
+        if (pending.isEmpty()) return false
         val found = gallery.galleryItems.value.filter { it.promptId in pending }
-        if (found.isEmpty()) return
+        if (found.isEmpty()) return false
         pendingMovesJob = scope.launch {
-            found.groupBy { pending.getValue(it.promptId) }.forEach { (folder, items) -> gallery.moveToFolder(items, folder) }
-            val done = found.mapTo(HashSet()) { it.promptId }
+            val done = HashSet<String>()
+            found.groupBy { pending.getValue(it.promptId) }.forEach { (folder, items) ->
+                val failed = gallery.moveToFolder(items, folder)
+                val attempts = (failedMoves[folder] ?: 0) + 1
+                // Some files could not be moved: try again on the next refresh, but not forever
+                if (failed > 0 && attempts < MAX_MOVE_ATTEMPTS) {
+                    failedMoves[folder] = attempts
+                } else {
+                    failedMoves.remove(folder)
+                    items.mapTo(done) { it.promptId }
+                }
+            }
             gallery.updateLibrary { lib -> lib.copy(pendingMoves = lib.pendingMoves - done) }
+            // Lists the files at their new place, then downloads them
+            gallery.refresh()
         }
+        return true
     }
 
     // Album folders
@@ -327,7 +353,8 @@ object AlbumRepository {
 
     /** Create an album folder in the output folder (shown even while empty). */
     private suspend fun createFolder(folder: String) {
-        gallery.updateLibrary { lib -> lib.copy(folders = lib.folders + folder) }
+        // Not on the PC yet as far as known: a listing without it doesn't mean it was deleted there
+        gallery.updateLibrary { lib -> lib.copy(folders = lib.folders + folder, pcFolders = lib.pcFolders - folder) }
         val client = comfyUIClient ?: return
         if (client.hasFileOps) withContext(Dispatchers.IO) { client.createOutputFolder(folder) }
     }
@@ -351,7 +378,7 @@ object AlbumRepository {
         if (!gallery.isConnected) return 1
         // Show the renamed album right away (empty until the files are moved)
         val addedTarget = to.isNotEmpty() && to !in gallery.library.value.folders
-        if (addedTarget) gallery.updateLibrary { lib -> lib.copy(folders = lib.folders + to) }
+        if (addedTarget) gallery.updateLibrary { lib -> lib.copy(folders = lib.folders + to, pcFolders = lib.pcFolders - to) }
 
         val move = gallery.moveFolderFiles(from, to)
         if (!move.asWhole && move.items > 0 && move.failed == move.items) {
@@ -407,6 +434,7 @@ object AlbumRepository {
             val folderId = folderAlbumId(folder)
             gallery.updateLibrary { lib -> lib.withAlbumIdChanged(album.id, folderId) }
             if (_currentAlbumId.value == album.id) select(folderId)
+            if (_lastAlbumId.value == album.id) setLast(folderId)
             updateLocal { list -> list.filterNot { it.id == album.id } }
         }
     }

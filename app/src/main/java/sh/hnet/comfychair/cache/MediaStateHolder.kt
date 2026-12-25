@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
-import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -62,6 +61,19 @@ object MediaStateHolder {
          */
         fun filename(serverId: String): String = "${serverId}_$baseFilename"
     }
+
+    /** Every image key (the ones without a prompt id), as saved to disk. */
+    private val imageKeys: List<MediaKey>
+        get() = listOf(
+            MediaKey.TtiPreview,
+            MediaKey.ItiPreview,
+            MediaKey.ItiSource,
+            MediaKey.TtvPreview,
+            MediaKey.ItvPreview,
+            MediaKey.ItvSource,
+            MediaKey.IteReferenceImage1,
+            MediaKey.IteReferenceImage2
+        )
 
     /**
      * Set the current server ID for per-server file scoping.
@@ -134,18 +146,7 @@ object MediaStateHolder {
     fun clearDiskCache(context: Context) {
         val serverId = currentServerId ?: return
 
-        val allKeys = listOf(
-            MediaKey.TtiPreview,
-            MediaKey.ItiPreview,
-            MediaKey.ItiSource,
-            MediaKey.TtvPreview,
-            MediaKey.ItvPreview,
-            MediaKey.ItvSource,
-            MediaKey.IteReferenceImage1,
-            MediaKey.IteReferenceImage2
-        )
-
-        for (key in allKeys) {
+        for (key in imageKeys) {
             try {
                 val file = context.getFileStreamPath(key.filename(serverId))
                 if (file.exists()) {
@@ -315,23 +316,11 @@ object MediaStateHolder {
                 if (isMemoryFirstMode) {
                     // Memory-first: create temp file from in-memory bytes
                     val bytes = videoBytes[key] ?: return@withContext null
-                    val tempFile = File(context.cacheDir, "playback_${key.baseFilename.hashCode()}.mp4")
-                    tempFile.writeBytes(bytes)
-                    FileProvider.getUriForFile(
-                        context,
-                        "${context.packageName}.fileprovider",
-                        tempFile
-                    )
+                    fileProviderUri(context, writePlaybackFile(context, key.baseFilename, bytes))
                 } else {
                     // Disk-first: return URI to the stored file directly
                     val file = File(context.filesDir, key.filename(serverId))
-                    if (file.exists()) {
-                        FileProvider.getUriForFile(
-                            context,
-                            "${context.packageName}.fileprovider",
-                            file
-                        )
-                    } else null
+                    if (file.exists()) fileProviderUri(context, file) else null
                 }
             } catch (_: Exception) {
                 null
@@ -435,20 +424,9 @@ object MediaStateHolder {
 
         withContext(Dispatchers.IO) {
             // Load bitmap files
-            val bitmapKeys = listOf(
-                MediaKey.TtiPreview,
-                MediaKey.ItiPreview,
-                MediaKey.ItiSource,
-                MediaKey.TtvPreview,
-                MediaKey.ItvPreview,
-                MediaKey.ItvSource,
-                MediaKey.IteReferenceImage1,
-                MediaKey.IteReferenceImage2
-            )
-
             var bitmapsLoaded = 0
             var bitmapsNotFound = 0
-            for (key in bitmapKeys) {
+            for (key in imageKeys) {
                 try {
                     val file = context.getFileStreamPath(key.filename(serverId))
                     if (file.exists()) {
@@ -496,20 +474,27 @@ object MediaStateHolder {
         onLoaded: (promptId: String, bytes: ByteArray) -> Unit
     ) {
         try {
-            val fullPrefix = "$serverPrefix$videoPrefix"
-            context.filesDir.listFiles()
-                ?.filter { it.name.startsWith(fullPrefix) && it.name.endsWith(".mp4") }
-                ?.maxByOrNull { it.lastModified() }
-                ?.let { file ->
-                    val promptId = file.name
-                        .removePrefix(fullPrefix)
-                        .removeSuffix(".mp4")
-                    val bytes = file.readBytes()
-                    onLoaded(promptId, bytes)
-                }
+            latestVideoFile(context, serverPrefix, videoPrefix)?.let { (promptId, file) ->
+                val bytes = file.readBytes()
+                onLoaded(promptId, bytes)
+            }
         } catch (_: Exception) {
             // Ignore load failures
         }
+    }
+
+    /** The newest saved video whose name starts with [serverPrefix] + [videoPrefix]: its prompt id and file. */
+    private fun latestVideoFile(context: Context, serverPrefix: String, videoPrefix: String): Pair<String, File>? {
+        val fullPrefix = "$serverPrefix$videoPrefix"
+        return context.filesDir.listFiles()
+            ?.filter { it.name.startsWith(fullPrefix) && it.name.endsWith(".mp4") }
+            ?.maxByOrNull { it.lastModified() }
+            ?.let { file ->
+                val promptId = file.name
+                    .removePrefix(fullPrefix)
+                    .removeSuffix(".mp4")
+                promptId to file
+            }
     }
 
     /**
@@ -600,30 +585,18 @@ object MediaStateHolder {
 
         // Discover TTV video
         try {
-            val fullPrefix = "$serverPrefix${VideoUtils.FilePrefix.TEXT_TO_VIDEO}"
-            context.filesDir.listFiles()
-                ?.filter { it.name.startsWith(fullPrefix) && it.name.endsWith(".mp4") }
-                ?.maxByOrNull { it.lastModified() }
-                ?.let { file ->
-                    currentTtvPromptId = file.name
-                        .removePrefix(fullPrefix)
-                        .removeSuffix(".mp4")
-                }
+            latestVideoFile(context, serverPrefix, VideoUtils.FilePrefix.TEXT_TO_VIDEO)?.let { (promptId, _) ->
+                currentTtvPromptId = promptId
+            }
         } catch (_: Exception) {
             // Ignore discovery failures
         }
 
         // Discover ITV video
         try {
-            val fullPrefix = "$serverPrefix${VideoUtils.FilePrefix.IMAGE_TO_VIDEO}"
-            context.filesDir.listFiles()
-                ?.filter { it.name.startsWith(fullPrefix) && it.name.endsWith(".mp4") }
-                ?.maxByOrNull { it.lastModified() }
-                ?.let { file ->
-                    currentItvPromptId = file.name
-                        .removePrefix(fullPrefix)
-                        .removeSuffix(".mp4")
-                }
+            latestVideoFile(context, serverPrefix, VideoUtils.FilePrefix.IMAGE_TO_VIDEO)?.let { (promptId, _) ->
+                currentItvPromptId = promptId
+            }
         } catch (_: Exception) {
             // Ignore discovery failures
         }

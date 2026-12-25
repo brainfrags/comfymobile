@@ -1,7 +1,5 @@
 package sh.hnet.comfychair.viewmodel
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.ViewModel
@@ -25,6 +23,7 @@ import sh.hnet.comfychair.util.DebugLogger
 import sh.hnet.comfychair.util.FieldMappingAnalyzer
 import sh.hnet.comfychair.util.GraphMutationUtils
 import sh.hnet.comfychair.util.GraphViewportCalculator
+import sh.hnet.comfychair.util.ViewportTransform
 import sh.hnet.comfychair.util.WorkflowJsonAnalyzer
 import sh.hnet.comfychair.workflow.ConnectionDirection
 import sh.hnet.comfychair.workflow.ConnectionModeState
@@ -82,6 +81,7 @@ class WorkflowEditorViewModel : ViewModel() {
 
     private val parser = WorkflowParser()
     private val layoutEngine = WorkflowLayoutEngine()
+    private val serializer = WorkflowSerializer()
 
     // Use shared NodeTypeRegistry from ConnectionManager (populated on connection)
     private val nodeTypeRegistry: NodeTypeRegistry
@@ -165,17 +165,8 @@ class WorkflowEditorViewModel : ViewModel() {
                     return@fetchObjectInfo
                 }
 
-                // Parse the workflow
-                var graph = parser.parse(jsonContent, name, description)
-
-                // Populate node outputs from registry
-                graph = populateNodeOutputs(graph)
-
-                // Layout the graph
-                graph = layoutEngine.layoutGraph(graph)
-
-                // Resolve edge types for colored connections
-                graph = resolveEdgeTypes(graph)
+                // Parse, populate outputs, layout and resolve edge types
+                val graph = parseAndLayoutGraph(jsonContent, name, description)
 
                 // Calculate bounds
                 val bounds = layoutEngine.calculateBounds(graph)
@@ -184,7 +175,7 @@ class WorkflowEditorViewModel : ViewModel() {
                 val nodeDefinitions = buildNodeDefinitionsMap(graph)
 
                 // Load existing node attribute edits
-                val existingEdits = loadNodeAttributeEdits()
+                val existingEdits = NodeAttributeEditsPersistence.load(currentWorkflowId, workflowValuesStorage)
 
                 _uiState.value = _uiState.value.copy(
                     graph = graph,
@@ -235,17 +226,8 @@ class WorkflowEditorViewModel : ViewModel() {
         fetchObjectInfo { _ ->
             // Continue regardless of success - edges will use default color if fetch failed
             try {
-                // Parse the workflow
-                var graph = parser.parse(jsonContent, name, description)
-
-                // Populate node outputs from registry
-                graph = populateNodeOutputs(graph)
-
-                // Layout the graph
-                graph = layoutEngine.layoutGraph(graph)
-
-                // Resolve edge types for colored connections
-                graph = resolveEdgeTypes(graph)
+                // Parse, populate outputs, layout and resolve edge types
+                val graph = parseAndLayoutGraph(jsonContent, name, description)
 
                 // Calculate bounds
                 val bounds = layoutEngine.calculateBounds(graph)
@@ -361,16 +343,12 @@ class WorkflowEditorViewModel : ViewModel() {
                 }
 
                 // Parse the workflow
-                var graph = parser.parse(workflow.jsonContent, workflow.name, workflow.description)
-                graph = populateNodeOutputs(graph)
-                graph = layoutEngine.layoutGraph(graph)
-                graph = resolveEdgeTypes(graph)
+                val graph = parseAndLayoutGraph(workflow.jsonContent, workflow.name, workflow.description)
                 val bounds = layoutEngine.calculateBounds(graph)
 
                 // Initialize mutable graph for editing
                 mutableGraph = MutableWorkflowGraph.fromImmutable(graph)
-                nodeIdCounter = graph.nodes.mapNotNull { it.id.toIntOrNull() }.maxOrNull()?.plus(1) ?: 1
-                groupIdCounter = graph.groups.maxOfOrNull { it.id }?.plus(1) ?: 1
+                initIdCounters(graph)
 
                 _uiState.value = _uiState.value.copy(
                     graph = graph,
@@ -716,7 +694,7 @@ class WorkflowEditorViewModel : ViewModel() {
         }
 
         // Auto-detect type from nodes
-        val detectedType = detectWorkflowTypeFromGraph(graph)
+        val detectedType = WorkflowJsonAnalyzer.detectWorkflowTypeFromGraph(graph)
         DebugLogger.d(TAG, "showSaveDialog: Detected type=$detectedType")
 
         _uiState.value = _uiState.value.copy(
@@ -804,13 +782,6 @@ class WorkflowEditorViewModel : ViewModel() {
         _uiState.value = _uiState.value.copy(showMissingFieldsDialog = false)
     }
 
-    /**
-     * Detect workflow type by analyzing nodes in the graph.
-     */
-    private fun detectWorkflowTypeFromGraph(graph: WorkflowGraph): WorkflowType? {
-        return WorkflowJsonAnalyzer.detectWorkflowTypeFromGraph(graph)
-    }
-
     // Data to hold pending save information
     private data class PendingSaveData(
         val name: String,
@@ -894,60 +865,15 @@ class WorkflowEditorViewModel : ViewModel() {
                     return@launch
                 }
 
-                DebugLogger.d(TAG, "proceedWithSave: Server has ${availableNodes.size} node types")
-
-                val workflowClassTypes = graph.nodes
-                    .map { it.classType }
-                    .toSet()
-                val missingNodes = workflowClassTypes.filter { it !in availableNodes }
-
-                if (missingNodes.isNotEmpty()) {
-                    DebugLogger.w(TAG, "proceedWithSave: Missing nodes: $missingNodes")
-                    _uiState.value = _uiState.value.copy(
-                        isSaveValidating = false,
-                        showMissingNodesDialog = true,
-                        missingNodes = missingNodes
-                    )
-                    return@launch
-                }
-
-                DebugLogger.d(TAG, "proceedWithSave: All nodes validated, creating field mappings")
-
-                // Create field mapping state from graph
-                val mappingState = createFieldMappingStateFromGraph(context, graph, selectedType)
-
-                // Check if all REQUIRED fields can be mapped (optional fields can be unmapped)
-                if (!mappingState.allRequiredFieldsMapped) {
-                    val unmappedFieldNames = mappingState.unmappedRequiredFields.map { it.displayName }
-                    DebugLogger.w(TAG, "proceedWithSave: Unmapped required fields: $unmappedFieldNames")
-                    _uiState.value = _uiState.value.copy(
-                        isSaveValidating = false,
-                        showMissingFieldsDialog = true,
-                        missingFields = unmappedFieldNames
-                    )
-                    return@launch
-                }
-
-                DebugLogger.i(TAG, "proceedWithSave: Validation passed, entering mapping mode")
-
-                // Store pending save data and enter mapping mode
-                pendingSaveData = PendingSaveData(
-                    name = name,
-                    description = description,
+                validateNodesAndEnterMapping(
+                    context = context,
+                    logTag = "proceedWithSave",
+                    availableNodes = availableNodes,
+                    graph = graph,
                     type = selectedType,
-                    graph = graph
-                )
-
-                _uiState.value = _uiState.value.copy(
-                    isSaveValidating = false,
-                    showSaveDialog = false,
-                    isFieldMappingMode = true,
-                    mappingState = mappingState,
-                    isEditMode = false,  // Exit edit mode
-                    selectedNodeIds = emptySet(),  // Clear selection when entering mapping mode
-                    selectedNoteIds = emptySet(),
-                    canConfirmMapping = mappingState.allRequiredFieldsMapped,
-                    highlightedNodeIds = calculateHighlightedNodes(mappingState)
+                    pendingName = name,
+                    pendingDescription = description,
+                    closeSaveDialog = true
                 )
             }
         }
@@ -1000,62 +926,90 @@ class WorkflowEditorViewModel : ViewModel() {
                     return@launch
                 }
 
-                DebugLogger.d(TAG, "proceedWithEditExistingSave: Server has ${availableNodes.size} node types")
-
-                val workflowClassTypes = graph.nodes
-                    .map { it.classType }
-                    .toSet()
-                val missingNodes = workflowClassTypes.filter { it !in availableNodes }
-
-                if (missingNodes.isNotEmpty()) {
-                    DebugLogger.w(TAG, "proceedWithEditExistingSave: Missing nodes: $missingNodes")
-                    _uiState.value = _uiState.value.copy(
-                        isSaveValidating = false,
-                        showMissingNodesDialog = true,
-                        missingNodes = missingNodes
-                    )
-                    return@launch
-                }
-
-                DebugLogger.d(TAG, "proceedWithEditExistingSave: All nodes validated, creating field mappings")
-
-                // Create field mapping state from graph
-                val mappingState = createFieldMappingStateFromGraph(context, graph, workflowType)
-
-                // Check if all REQUIRED fields can be mapped (optional fields can be unmapped)
-                if (!mappingState.allRequiredFieldsMapped) {
-                    val unmappedFieldNames = mappingState.unmappedRequiredFields.map { it.displayName }
-                    DebugLogger.w(TAG, "proceedWithEditExistingSave: Unmapped required fields: $unmappedFieldNames")
-                    _uiState.value = _uiState.value.copy(
-                        isSaveValidating = false,
-                        showMissingFieldsDialog = true,
-                        missingFields = unmappedFieldNames
-                    )
-                    return@launch
-                }
-
-                DebugLogger.i(TAG, "proceedWithEditExistingSave: Validation passed, entering mapping mode")
-
-                // Store pending save data and enter mapping mode
-                pendingSaveData = PendingSaveData(
-                    name = state.originalWorkflowName,
-                    description = state.originalWorkflowDescription,
+                validateNodesAndEnterMapping(
+                    context = context,
+                    logTag = "proceedWithEditExistingSave",
+                    availableNodes = availableNodes,
+                    graph = graph,
                     type = workflowType,
-                    graph = graph
-                )
-
-                _uiState.value = _uiState.value.copy(
-                    isSaveValidating = false,
-                    isFieldMappingMode = true,
-                    mappingState = mappingState,
-                    isEditMode = false,  // Exit edit mode
-                    selectedNodeIds = emptySet(),  // Clear selection when entering mapping mode
-                    selectedNoteIds = emptySet(),
-                    canConfirmMapping = mappingState.allRequiredFieldsMapped,
-                    highlightedNodeIds = calculateHighlightedNodes(mappingState)
+                    pendingName = state.originalWorkflowName,
+                    pendingDescription = state.originalWorkflowDescription,
+                    closeSaveDialog = false
                 )
             }
         }
+    }
+
+    /**
+     * Shared validation for both save flows: verifies all node types exist on the server,
+     * builds the field mapping state and, if all required fields can be mapped, stores the
+     * pending save data and enters mapping mode.
+     */
+    private fun validateNodesAndEnterMapping(
+        context: Context,
+        logTag: String,
+        availableNodes: Set<String>,
+        graph: WorkflowGraph,
+        type: WorkflowType,
+        pendingName: String,
+        pendingDescription: String,
+        closeSaveDialog: Boolean
+    ) {
+        DebugLogger.d(TAG, "$logTag: Server has ${availableNodes.size} node types")
+
+        val workflowClassTypes = graph.nodes
+            .map { it.classType }
+            .toSet()
+        val missingNodes = workflowClassTypes.filter { it !in availableNodes }
+
+        if (missingNodes.isNotEmpty()) {
+            DebugLogger.w(TAG, "$logTag: Missing nodes: $missingNodes")
+            _uiState.value = _uiState.value.copy(
+                isSaveValidating = false,
+                showMissingNodesDialog = true,
+                missingNodes = missingNodes
+            )
+            return
+        }
+
+        DebugLogger.d(TAG, "$logTag: All nodes validated, creating field mappings")
+
+        // Create field mapping state from graph
+        val mappingState = createFieldMappingStateFromGraph(context, graph, type)
+
+        // Check if all REQUIRED fields can be mapped (optional fields can be unmapped)
+        if (!mappingState.allRequiredFieldsMapped) {
+            val unmappedFieldNames = mappingState.unmappedRequiredFields.map { it.displayName }
+            DebugLogger.w(TAG, "$logTag: Unmapped required fields: $unmappedFieldNames")
+            _uiState.value = _uiState.value.copy(
+                isSaveValidating = false,
+                showMissingFieldsDialog = true,
+                missingFields = unmappedFieldNames
+            )
+            return
+        }
+
+        DebugLogger.i(TAG, "$logTag: Validation passed, entering mapping mode")
+
+        // Store pending save data and enter mapping mode
+        pendingSaveData = PendingSaveData(
+            name = pendingName,
+            description = pendingDescription,
+            type = type,
+            graph = graph
+        )
+
+        _uiState.value = _uiState.value.copy(
+            isSaveValidating = false,
+            showSaveDialog = if (closeSaveDialog) false else _uiState.value.showSaveDialog,
+            isFieldMappingMode = true,
+            mappingState = mappingState,
+            isEditMode = false,  // Exit edit mode
+            selectedNodeIds = emptySet(),  // Clear selection when entering mapping mode
+            selectedNoteIds = emptySet(),
+            canConfirmMapping = mappingState.allRequiredFieldsMapped,
+            highlightedNodeIds = calculateHighlightedNodes(mappingState)
+        )
     }
 
     /**
@@ -1176,6 +1130,18 @@ class WorkflowEditorViewModel : ViewModel() {
     }
 
     /**
+     * Parse a workflow JSON and prepare it for display: populate node outputs from the registry,
+     * lay out the graph and resolve edge types for colored connections.
+     */
+    private fun parseAndLayoutGraph(jsonContent: String, name: String, description: String): WorkflowGraph {
+        var graph = parser.parse(jsonContent, name, description)
+        graph = populateNodeOutputs(graph)
+        graph = layoutEngine.layoutGraph(graph)
+        graph = resolveEdgeTypes(graph)
+        return graph
+    }
+
+    /**
      * Populate node outputs using the node type registry.
      * Adds output types to each node based on its class type.
      */
@@ -1211,39 +1177,23 @@ class WorkflowEditorViewModel : ViewModel() {
      */
     fun onTransform(scale: Float, offset: Offset) {
         _uiState.value = _uiState.value.copy(
-            scale = scale.coerceIn(0.2f, 3f),
+            scale = GraphViewportCalculator.constrainScale(scale),
             offset = offset
         )
-    }
-
-    /**
-     * Set the zoom scale
-     */
-    fun setScale(scale: Float) {
-        _uiState.value = _uiState.value.copy(
-            scale = scale.coerceIn(0.2f, 3f)
-        )
-    }
-
-    /**
-     * Set the offset (pan position)
-     */
-    fun setOffset(offset: Offset) {
-        _uiState.value = _uiState.value.copy(offset = offset)
     }
 
     /**
      * Zoom in by 20%, centered on the canvas center
      */
     fun zoomIn() {
-        zoomTowardCenter(1.2f)
+        zoomTowardCenter(GraphViewportCalculator.ZOOM_STEP)
     }
 
     /**
      * Zoom out by 20%, centered on the canvas center
      */
     fun zoomOut() {
-        zoomTowardCenter(1f / 1.2f)
+        zoomTowardCenter(1f / GraphViewportCalculator.ZOOM_STEP)
     }
 
     /**
@@ -1277,51 +1227,46 @@ class WorkflowEditorViewModel : ViewModel() {
      * Fit the entire graph to the screen (both width and height)
      */
     private fun fitToScreen() {
-        val transform = GraphViewportCalculator.fitToScreen(
+        applyFit(GraphViewportCalculator.fitToScreen(
             bounds = _uiState.value.graphBounds,
             canvasWidth = canvasWidth,
             canvasHeight = canvasHeight
-        ) ?: return
-
-        _uiState.value = _uiState.value.copy(
-            scale = transform.scale,
-            offset = transform.offset
-        )
-        lastFitMode = FitMode.FIT_ALL
+        ), FitMode.FIT_ALL)
     }
 
     /**
      * Fit the graph width to the screen, showing the top of the graph
      */
     private fun fitToWidth() {
-        val transform = GraphViewportCalculator.fitToWidth(
+        applyFit(GraphViewportCalculator.fitToWidth(
             bounds = _uiState.value.graphBounds,
             canvasWidth = canvasWidth,
             canvasHeight = canvasHeight
-        ) ?: return
-
-        _uiState.value = _uiState.value.copy(
-            scale = transform.scale,
-            offset = transform.offset
-        )
-        lastFitMode = FitMode.FIT_WIDTH
+        ), FitMode.FIT_WIDTH)
     }
 
     /**
      * Fit the graph height to the screen, showing the left side of the graph
      */
     private fun fitToHeight() {
-        val transform = GraphViewportCalculator.fitToHeight(
+        applyFit(GraphViewportCalculator.fitToHeight(
             bounds = _uiState.value.graphBounds,
             canvasWidth = canvasWidth,
             canvasHeight = canvasHeight
-        ) ?: return
+        ), FitMode.FIT_HEIGHT)
+    }
+
+    /**
+     * Apply a fit transform (if valid) and remember the fit mode for the reset-zoom toggle.
+     */
+    private fun applyFit(transform: ViewportTransform?, mode: FitMode) {
+        if (transform == null) return
 
         _uiState.value = _uiState.value.copy(
             scale = transform.scale,
             offset = transform.offset
         )
-        lastFitMode = FitMode.FIT_HEIGHT
+        lastFitMode = mode
     }
 
     /**
@@ -1353,34 +1298,6 @@ class WorkflowEditorViewModel : ViewModel() {
             }
         }
         return definitions
-    }
-
-    /**
-     * Load node attribute edits from storage.
-     */
-    private fun loadNodeAttributeEdits(): Map<String, Map<String, Any>> {
-        val workflowId = currentWorkflowId ?: run {
-            DebugLogger.w(TAG, "loadNodeAttributeEdits: No workflowId")
-            return emptyMap()
-        }
-        val storage = workflowValuesStorage ?: run {
-            DebugLogger.w(TAG, "loadNodeAttributeEdits: No storage")
-            return emptyMap()
-        }
-        val serverId = sh.hnet.comfychair.connection.ConnectionManager.currentServerId ?: run {
-            DebugLogger.w(TAG, "loadNodeAttributeEdits: No serverId (ConnectionManager.currentServerId is null)")
-            return emptyMap()
-        }
-
-        val values = storage.loadValues(serverId, workflowId)
-        val editsJson = values?.nodeAttributeEdits ?: run {
-            DebugLogger.d(TAG, "loadNodeAttributeEdits: No saved edits for server=$serverId, workflow=$workflowId")
-            return emptyMap()
-        }
-
-        val edits = NodeAttributeEdits.fromJson(editsJson).edits
-        DebugLogger.d(TAG, "loadNodeAttributeEdits: Loaded ${edits.size} node edits for server=$serverId, workflow=$workflowId")
-        return edits
     }
 
     /**
@@ -1494,7 +1411,7 @@ class WorkflowEditorViewModel : ViewModel() {
         val state = _uiState.value
 
         // Save edits before closing
-        saveNodeAttributeEdits()
+        NodeAttributeEditsPersistence.save(currentWorkflowId, workflowValuesStorage, state.nodeAttributeEdits)
 
         // Restore previous scale and offset
         val restoredScale = state.savedScaleBeforeEditing ?: state.scale
@@ -1810,59 +1727,6 @@ class WorkflowEditorViewModel : ViewModel() {
         )
     }
 
-    /**
-     * Save node attribute edits to storage.
-     */
-    private fun saveNodeAttributeEdits() {
-        val workflowId = currentWorkflowId ?: run {
-            DebugLogger.w(TAG, "saveNodeAttributeEdits: No workflowId, skipping save")
-            return
-        }
-        val storage = workflowValuesStorage ?: run {
-            DebugLogger.w(TAG, "saveNodeAttributeEdits: No storage, skipping save")
-            return
-        }
-        val serverId = sh.hnet.comfychair.connection.ConnectionManager.currentServerId ?: run {
-            DebugLogger.w(TAG, "saveNodeAttributeEdits: No serverId (ConnectionManager.currentServerId is null), skipping save")
-            return
-        }
-        val edits = _uiState.value.nodeAttributeEdits
-
-        if (edits.isEmpty()) {
-            // Clear the edits from storage
-            val currentValues = storage.loadValues(serverId, workflowId)
-            if (currentValues != null && currentValues.nodeAttributeEdits != null) {
-                storage.saveValues(serverId, workflowId, currentValues.copy(nodeAttributeEdits = null))
-                DebugLogger.d(TAG, "saveNodeAttributeEdits: Cleared edits for server=$serverId, workflow=$workflowId")
-            }
-            return
-        }
-
-        val editsJson = NodeAttributeEdits(edits).toJson()
-
-        val currentValues = storage.loadValues(serverId, workflowId)
-        if (currentValues != null) {
-            storage.saveValues(serverId, workflowId, currentValues.copy(nodeAttributeEdits = editsJson))
-        } else {
-            // Create new values with just the edits
-            storage.saveValues(
-                serverId,
-                workflowId,
-                sh.hnet.comfychair.model.WorkflowValues(
-                    nodeAttributeEdits = editsJson
-                )
-            )
-        }
-        DebugLogger.d(TAG, "saveNodeAttributeEdits: Saved ${edits.size} node edits for server=$serverId, workflow=$workflowId")
-    }
-
-    /**
-     * Get edits for a specific node.
-     */
-    fun getEditsForNode(nodeId: String): Map<String, Any> {
-        return _uiState.value.nodeAttributeEdits[nodeId] ?: emptyMap()
-    }
-
     // ===========================================
     // Graph Editing Mode (Add/Delete/Duplicate Nodes)
     // ===========================================
@@ -1883,8 +1747,7 @@ class WorkflowEditorViewModel : ViewModel() {
         mutableGraph = MutableWorkflowGraph.fromImmutable(graph)
 
         // Initialize node ID counter based on existing IDs
-        nodeIdCounter = graph.nodes.mapNotNull { it.id.toIntOrNull() }.maxOrNull()?.plus(1) ?: 1
-        groupIdCounter = graph.groups.maxOfOrNull { it.id }?.plus(1) ?: 1
+        initIdCounters(graph)
 
         _uiState.value = state.copy(
             isEditMode = true,
@@ -1935,10 +1798,7 @@ class WorkflowEditorViewModel : ViewModel() {
         }
 
         // Parse and layout the workflow
-        var graph = parser.parse(workflow.jsonContent, workflow.name, workflow.description)
-        graph = populateNodeOutputs(graph)
-        graph = layoutEngine.layoutGraph(graph)
-        graph = resolveEdgeTypes(graph)
+        val graph = parseAndLayoutGraph(workflow.jsonContent, workflow.name, workflow.description)
         val bounds = layoutEngine.calculateBounds(graph)
 
         // Clear mutable state
@@ -1988,16 +1848,6 @@ class WorkflowEditorViewModel : ViewModel() {
         }
 
         _uiState.value = state.copy(selectedNodeIds = newSelection)
-    }
-
-    /**
-     * Select a single node (replaces current selection).
-     */
-    fun selectNode(nodeId: String) {
-        val state = _uiState.value
-        if (!state.isEditMode) return
-
-        _uiState.value = state.copy(selectedNodeIds = setOf(nodeId))
     }
 
     /**
@@ -2087,6 +1937,14 @@ class WorkflowEditorViewModel : ViewModel() {
      */
     private fun generateUniqueNodeId(): String {
         return (nodeIdCounter++).toString()
+    }
+
+    /**
+     * Initialize the node and group ID counters from the IDs already present in a graph.
+     */
+    private fun initIdCounters(graph: WorkflowGraph) {
+        nodeIdCounter = graph.nodes.mapNotNull { it.id.toIntOrNull() }.maxOrNull()?.plus(1) ?: 1
+        groupIdCounter = graph.groups.maxOfOrNull { it.id }?.plus(1) ?: 1
     }
 
     /**
@@ -2283,46 +2141,10 @@ class WorkflowEditorViewModel : ViewModel() {
     }
 
     /**
-     * Check if the node type registry has node definitions available.
-     */
-    fun hasNodeDefinitions(): Boolean = nodeTypeRegistry.isPopulated()
-
-    /**
-     * Get all available node types from the registry.
-     */
-    fun getAvailableNodeTypes(): List<NodeTypeDefinition> {
-        return nodeTypeRegistry.getAllNodeTypes()
-    }
-
-    /**
      * Get node types grouped by category.
      */
     fun getNodeTypesByCategory(): Map<String, List<NodeTypeDefinition>> {
         return nodeTypeRegistry.getNodeTypesByCategory()
-    }
-
-    /**
-     * Categorize a node by its class type (same logic as WorkflowParser).
-     */
-    private fun categorizeNodeByClassType(classType: String): NodeCategory {
-        return when {
-            classType.contains("Loader", ignoreCase = true) -> NodeCategory.LOADER
-            classType.contains("CLIPTextEncode", ignoreCase = true) ||
-            classType.contains("TextEncode", ignoreCase = true) -> NodeCategory.ENCODER
-            classType.contains("Sampler", ignoreCase = true) -> NodeCategory.SAMPLER
-            classType.contains("EmptyLatent", ignoreCase = true) ||
-            classType.contains("Empty") && classType.contains("Latent", ignoreCase = true) -> NodeCategory.LATENT
-            classType.contains("LoadImage", ignoreCase = true) -> NodeCategory.INPUT
-            classType.contains("Save", ignoreCase = true) ||
-            classType.contains("Preview", ignoreCase = true) -> NodeCategory.OUTPUT
-            classType.contains("Decode", ignoreCase = true) ||
-            classType.contains("Encode", ignoreCase = true) ||
-            classType.contains("Scale", ignoreCase = true) ||
-            classType.contains("Create", ignoreCase = true) ||
-            classType.contains("Sampling", ignoreCase = true) ||
-            classType.contains("ModelMerge", ignoreCase = true) -> NodeCategory.PROCESS
-            else -> NodeCategory.OTHER
-        }
     }
 
     /**
@@ -2333,61 +2155,15 @@ class WorkflowEditorViewModel : ViewModel() {
         val state = _uiState.value
         if (!state.isEditMode) return
 
-        // Create inputs map from the node definition
-        // Use LinkedHashMap to preserve insertion order: literals first, then connection slots
-        val inputs = linkedMapOf<String, InputValue>()
-
-        // First pass: add all literal (editable) inputs
-        nodeType.inputs.forEach { inputDef ->
-            val isConnectionType = inputDef.type !in listOf("INT", "FLOAT", "STRING", "BOOLEAN", "ENUM")
-
-            if (!isConnectionType && !inputDef.forceInput) {
-                // Literal input: add with default value
-                inputs[inputDef.name] = InputValue.Literal(inputDef.getEffectiveDefault())
-            }
-        }
-
-        // Second pass: add all connection-type inputs (slots)
-        nodeType.inputs.forEach { inputDef ->
-            val isConnectionType = inputDef.type !in listOf("INT", "FLOAT", "STRING", "BOOLEAN", "ENUM")
-
-            if (isConnectionType || inputDef.forceInput) {
-                // Connection-type input: add as unconnected slot
-                inputs[inputDef.name] = InputValue.UnconnectedSlot(inputDef.type)
-            }
-        }
-
-        // Categorize the node based on class type
-        val category = categorizeNodeByClassType(nodeType.classType)
-
-        // Calculate proper node dimensions using the same logic as WorkflowLayoutEngine
-        val nodeWidth = WorkflowLayoutEngine.NODE_WIDTH
-        val literalInputCount = inputs.count { (_, value) -> value is InputValue.Literal }
-        val connectionInputCount = inputs.count { (_, value) ->
-            value is InputValue.Connection || value is InputValue.UnconnectedSlot
-        }
-        val outputCount = nodeType.outputs.size
-        val connectionAreaHeight = maxOf(connectionInputCount, outputCount) * WorkflowLayoutEngine.INPUT_ROW_HEIGHT
-        val contentHeight = (literalInputCount * WorkflowLayoutEngine.INPUT_ROW_HEIGHT) + connectionAreaHeight
-        val rawNodeHeight = maxOf(
-            WorkflowLayoutEngine.NODE_MIN_HEIGHT,
-            WorkflowLayoutEngine.NODE_HEADER_HEIGHT + contentHeight + 16f
-        )
-        val nodeHeight = WorkflowLayoutEngine.snapHeightToGrid(rawNodeHeight)
+        // Create inputs map from the node definition (literals first, then connection slots)
+        val inputs = buildNewNodeInputs(nodeType)
 
         // Create the new node (position will be set by layout engine)
-        val newNode = WorkflowNode(
+        val newNode = createNewNode(
             id = generateUniqueNodeId(),
-            classType = nodeType.classType,
-            title = nodeType.classType,  // Use classType as initial title
-            category = category,
-            inputs = sortInputsForLayout(inputs),
-            outputs = nodeType.outputs,  // Populate outputs from NodeTypeDefinition
-            templateInputKeys = emptySet(),  // New nodes have no template keys
-            x = 0f,  // Will be set by layout
-            y = 0f,  // Will be set by layout
-            width = nodeWidth,
-            height = nodeHeight
+            nodeType = nodeType,
+            inputs = inputs,
+            height = calculateNewNodeHeight(inputs, nodeType.outputs.size)
         )
 
         // Add to graph
@@ -2630,7 +2406,7 @@ class WorkflowEditorViewModel : ViewModel() {
 
         // Find compatible inputs (connection types only, not literals)
         val compatibleInputs = nodeType.inputs.filter { input ->
-            isConnectionType(input.type) &&
+            isConnectionInputType(input.type) &&
             ConnectionValidator.isTypeCompatible(sourceType, input.type)
         }
 
@@ -2719,54 +2495,15 @@ class WorkflowEditorViewModel : ViewModel() {
         DebugLogger.d(TAG, "completeReverseConnection: nodeType=${nodeType.classType}")
 
         // 1. Create inputs map - all inputs are unconnected for the new node
-        val inputs = linkedMapOf<String, InputValue>()
+        val inputs = buildNewNodeInputs(nodeType)
 
-        // First pass: add all literal (editable) inputs
-        nodeType.inputs.forEach { inputDef ->
-            val isConnType = inputDef.type !in listOf("INT", "FLOAT", "STRING", "BOOLEAN", "ENUM")
-            if (!isConnType && !inputDef.forceInput) {
-                inputs[inputDef.name] = InputValue.Literal(inputDef.getEffectiveDefault())
-            }
-        }
-
-        // Second pass: add connection-type inputs (all unconnected)
-        nodeType.inputs.forEach { inputDef ->
-            val isConnType = inputDef.type !in listOf("INT", "FLOAT", "STRING", "BOOLEAN", "ENUM")
-            if (isConnType || inputDef.forceInput) {
-                inputs[inputDef.name] = InputValue.UnconnectedSlot(inputDef.type)
-            }
-        }
-
-        // 2. Categorize and calculate dimensions
-        val category = categorizeNodeByClassType(nodeType.classType)
-        val nodeWidth = WorkflowLayoutEngine.NODE_WIDTH
-        val literalInputCount = inputs.count { (_, value) -> value is InputValue.Literal }
-        val connectionInputCount = inputs.count { (_, value) ->
-            value is InputValue.Connection || value is InputValue.UnconnectedSlot
-        }
-        val outputCount = nodeType.outputs.size
-        val connectionAreaHeight = maxOf(connectionInputCount, outputCount) * WorkflowLayoutEngine.INPUT_ROW_HEIGHT
-        val contentHeight = (literalInputCount * WorkflowLayoutEngine.INPUT_ROW_HEIGHT) + connectionAreaHeight
-        val rawNodeHeight = maxOf(
-            WorkflowLayoutEngine.NODE_MIN_HEIGHT,
-            WorkflowLayoutEngine.NODE_HEADER_HEIGHT + contentHeight + 16f
-        )
-        val nodeHeight = WorkflowLayoutEngine.snapHeightToGrid(rawNodeHeight)
-
-        // 3. Create the new node with a unique ID
+        // 2-3. Create the new node with a unique ID
         val newNodeId = generateUniqueNodeId()
-        val newNode = WorkflowNode(
+        val newNode = createNewNode(
             id = newNodeId,
-            classType = nodeType.classType,
-            title = nodeType.classType,
-            category = category,
-            inputs = sortInputsForLayout(inputs),
-            outputs = nodeType.outputs,
-            templateInputKeys = emptySet(),
-            x = 0f,
-            y = 0f,
-            width = nodeWidth,
-            height = nodeHeight
+            nodeType = nodeType,
+            inputs = inputs,
+            height = calculateNewNodeHeight(inputs, nodeType.outputs.size)
         )
 
         DebugLogger.d(TAG, "completeReverseConnection: created newNode id=$newNodeId")
@@ -2855,64 +2592,23 @@ class WorkflowEditorViewModel : ViewModel() {
         DebugLogger.d(TAG, "completeConnection: nodeType=${nodeType.classType}")
 
         // 1. Create inputs map - same logic as addNode but with the target input as Connection
-        val inputs = linkedMapOf<String, InputValue>()
-
-        // First pass: add all literal (editable) inputs
-        nodeType.inputs.forEach { inputDef ->
-            val isConnType = inputDef.type !in listOf("INT", "FLOAT", "STRING", "BOOLEAN", "ENUM")
-            if (!isConnType && !inputDef.forceInput) {
-                inputs[inputDef.name] = InputValue.Literal(inputDef.getEffectiveDefault())
-            }
+        val inputs = buildNewNodeInputs(nodeType)
+        if (inputs[targetInput.name] is InputValue.UnconnectedSlot) {
+            // Set up as connected to the source slot
+            inputs[targetInput.name] = InputValue.Connection(
+                sourceNodeId = sourceSlot.nodeId,
+                outputIndex = sourceSlot.outputIndex
+            )
+            DebugLogger.d(TAG, "completeConnection: setting ${targetInput.name} as Connection to ${sourceSlot.nodeId}:${sourceSlot.outputIndex}")
         }
 
-        // Second pass: add connection-type inputs
-        nodeType.inputs.forEach { inputDef ->
-            val isConnType = inputDef.type !in listOf("INT", "FLOAT", "STRING", "BOOLEAN", "ENUM")
-            if (isConnType || inputDef.forceInput) {
-                // Check if this is the target input we're connecting to
-                if (inputDef.name == targetInput.name) {
-                    // Set up as connected to the source slot
-                    inputs[inputDef.name] = InputValue.Connection(
-                        sourceNodeId = sourceSlot.nodeId,
-                        outputIndex = sourceSlot.outputIndex
-                    )
-                    DebugLogger.d(TAG, "completeConnection: setting ${inputDef.name} as Connection to ${sourceSlot.nodeId}:${sourceSlot.outputIndex}")
-                } else {
-                    inputs[inputDef.name] = InputValue.UnconnectedSlot(inputDef.type)
-                }
-            }
-        }
-
-        // 2. Categorize and calculate dimensions
-        val category = categorizeNodeByClassType(nodeType.classType)
-        val nodeWidth = WorkflowLayoutEngine.NODE_WIDTH
-        val literalInputCount = inputs.count { (_, value) -> value is InputValue.Literal }
-        val connectionInputCount = inputs.count { (_, value) ->
-            value is InputValue.Connection || value is InputValue.UnconnectedSlot
-        }
-        val outputCount = nodeType.outputs.size
-        val connectionAreaHeight = maxOf(connectionInputCount, outputCount) * WorkflowLayoutEngine.INPUT_ROW_HEIGHT
-        val contentHeight = (literalInputCount * WorkflowLayoutEngine.INPUT_ROW_HEIGHT) + connectionAreaHeight
-        val rawNodeHeight = maxOf(
-            WorkflowLayoutEngine.NODE_MIN_HEIGHT,
-            WorkflowLayoutEngine.NODE_HEADER_HEIGHT + contentHeight + 16f
-        )
-        val nodeHeight = WorkflowLayoutEngine.snapHeightToGrid(rawNodeHeight)
-
-        // 3. Create the new node with a unique ID
+        // 2-3. Create the new node with a unique ID
         val newNodeId = generateUniqueNodeId()
-        val newNode = WorkflowNode(
+        val newNode = createNewNode(
             id = newNodeId,
-            classType = nodeType.classType,
-            title = nodeType.classType,
-            category = category,
-            inputs = sortInputsForLayout(inputs),
-            outputs = nodeType.outputs,
-            templateInputKeys = emptySet(),
-            x = 0f,
-            y = 0f,
-            width = nodeWidth,
-            height = nodeHeight
+            nodeType = nodeType,
+            inputs = inputs,
+            height = calculateNewNodeHeight(inputs, nodeType.outputs.size)
         )
 
         DebugLogger.d(TAG, "completeConnection: created newNode id=$newNodeId, inputs=${newNode.inputs.keys}")
@@ -2965,105 +2661,6 @@ class WorkflowEditorViewModel : ViewModel() {
         )
 
         DebugLogger.d(TAG, "completeConnection: DONE")
-    }
-
-    /**
-     * Check if an input type is a connection type (not a literal).
-     */
-    private fun isConnectionType(type: String): Boolean {
-        return type !in listOf("INT", "FLOAT", "STRING", "BOOLEAN", "ENUM")
-    }
-
-    /**
-     * Delete a connection by removing the edge to a specific input.
-     */
-    fun deleteConnection(nodeId: String, inputName: String) {
-        val graph = mutableGraph ?: return
-        val state = _uiState.value
-        if (!state.isEditMode) return
-
-        // Find and remove the edge
-        val removed = graph.edges.removeAll { edge ->
-            edge.targetNodeId == nodeId && edge.targetInputName == inputName
-        }
-
-        if (removed) {
-            // Revert the input back to a Literal value with default
-            val targetNode = graph.nodes.find { it.id == nodeId }
-            if (targetNode != null) {
-                val nodeDefinition = nodeTypeRegistry.getNodeDefinition(targetNode.classType)
-                val inputDef = nodeDefinition?.inputs?.find { it.name == inputName }
-                val defaultValue = inputDef?.default ?: when (inputDef?.type) {
-                    "INT" -> 0
-                    "FLOAT" -> 0.0
-                    "STRING" -> ""
-                    "BOOLEAN" -> false
-                    else -> ""
-                }
-
-                val updatedInputs = targetNode.inputs.toMutableMap()
-                updatedInputs[inputName] = InputValue.Literal(defaultValue)
-
-                val nodeIndex = graph.nodes.indexOfFirst { it.id == targetNode.id }
-                if (nodeIndex >= 0) {
-                    graph.nodes[nodeIndex] = targetNode.copy(inputs = updatedInputs)
-                }
-            }
-
-            updateGraphState()
-            _uiState.value = _uiState.value.copy(hasUnsavedChanges = true)
-        }
-    }
-
-    // ===========================================
-    // Export/Save Workflow
-    // ===========================================
-
-    private val serializer = WorkflowSerializer()
-
-    /**
-     * Export the current workflow to JSON string.
-     * Applies any pending edits before serialization.
-     */
-    fun exportToJson(): String? {
-        val graph = mutableGraph?.toImmutable() ?: _uiState.value.graph ?: return null
-        val edits = _uiState.value.nodeAttributeEdits
-
-        // Apply edits to graph
-        val graphWithEdits = serializer.applyEdits(graph, edits)
-
-        // Serialize to JSON
-        return serializer.serialize(graphWithEdits, includeMetadata = true)
-    }
-
-    /**
-     * Export the workflow with wrapper metadata (name, description).
-     */
-    fun exportToJsonWithWrapper(): String? {
-        val graph = mutableGraph?.toImmutable() ?: _uiState.value.graph ?: return null
-        val edits = _uiState.value.nodeAttributeEdits
-
-        // Apply edits to graph
-        val graphWithEdits = serializer.applyEdits(graph, edits)
-
-        // Serialize with wrapper
-        return serializer.serializeWithWrapper(graphWithEdits, includeMetadata = true)
-    }
-
-    /**
-     * Copy the workflow JSON to clipboard.
-     */
-    fun copyToClipboard(context: Context): Boolean {
-        val json = exportToJson() ?: return false
-
-        try {
-            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val clip = ClipData.newPlainText("Workflow JSON", json)
-            clipboard.setPrimaryClip(clip)
-            return true
-        } catch (e: Exception) {
-            return false
-        }
     }
 
     // ===========================================
@@ -3175,19 +2772,6 @@ class WorkflowEditorViewModel : ViewModel() {
     }
 
     /**
-     * Update the drag offset while dragging a note.
-     * Uses the same dragOffset as node drag since only one element can be dragged at a time.
-     */
-    fun updateNoteDrag(delta: Offset) {
-        val state = _uiState.value
-        if (state.draggingNoteId == null) return
-
-        _uiState.value = state.copy(
-            dragOffset = state.dragOffset + delta
-        )
-    }
-
-    /**
      * End dragging a note and snap to the grid.
      */
     fun endNoteDrag() {
@@ -3261,42 +2845,11 @@ class WorkflowEditorViewModel : ViewModel() {
         if (!state.isEditMode) return
 
         // Create inputs map from the node definition (same as addNode)
-        val inputs = linkedMapOf<String, InputValue>()
-
-        // First pass: add all literal (editable) inputs
-        nodeType.inputs.forEach { inputDef ->
-            val isConnectionType = inputDef.type !in listOf("INT", "FLOAT", "STRING", "BOOLEAN", "ENUM")
-
-            if (!isConnectionType && !inputDef.forceInput) {
-                inputs[inputDef.name] = InputValue.Literal(inputDef.getEffectiveDefault())
-            }
-        }
-
-        // Second pass: add all connection-type inputs (slots)
-        nodeType.inputs.forEach { inputDef ->
-            val isConnectionType = inputDef.type !in listOf("INT", "FLOAT", "STRING", "BOOLEAN", "ENUM")
-
-            if (isConnectionType || inputDef.forceInput) {
-                inputs[inputDef.name] = InputValue.UnconnectedSlot(inputDef.type)
-            }
-        }
-
-        val category = categorizeNodeByClassType(nodeType.classType)
+        val inputs = buildNewNodeInputs(nodeType)
 
         // Calculate proper node dimensions
         val nodeWidth = WorkflowLayoutEngine.NODE_WIDTH
-        val literalInputCount = inputs.count { (_, value) -> value is InputValue.Literal }
-        val connectionInputCount = inputs.count { (_, value) ->
-            value is InputValue.Connection || value is InputValue.UnconnectedSlot
-        }
-        val outputCount = nodeType.outputs.size
-        val connectionAreaHeight = maxOf(connectionInputCount, outputCount) * WorkflowLayoutEngine.INPUT_ROW_HEIGHT
-        val contentHeight = (literalInputCount * WorkflowLayoutEngine.INPUT_ROW_HEIGHT) + connectionAreaHeight
-        val rawNodeHeight = maxOf(
-            WorkflowLayoutEngine.NODE_MIN_HEIGHT,
-            WorkflowLayoutEngine.NODE_HEADER_HEIGHT + contentHeight + 16f
-        )
-        val nodeHeight = WorkflowLayoutEngine.snapHeightToGrid(rawNodeHeight)
+        val nodeHeight = calculateNewNodeHeight(inputs, nodeType.outputs.size)
 
         // Calculate view center in graph coordinates
         val viewCenterX = (canvasWidth / 2 - state.offset.x) / state.scale
@@ -3308,18 +2861,13 @@ class WorkflowEditorViewModel : ViewModel() {
         val (snappedX, snappedY) = WorkflowLayoutEngine.snapToGrid(nodeX, nodeY)
 
         // Create the new node with position already set
-        val newNode = WorkflowNode(
+        val newNode = createNewNode(
             id = generateUniqueNodeId(),
-            classType = nodeType.classType,
-            title = nodeType.classType,
-            category = category,
-            inputs = sortInputsForLayout(inputs),
-            outputs = nodeType.outputs,
-            templateInputKeys = emptySet(),
+            nodeType = nodeType,
+            inputs = inputs,
+            height = nodeHeight,
             x = snappedX,
             y = snappedY,
-            width = nodeWidth,
-            height = nodeHeight,
             hasManualPosition = true  // Mark as manually positioned
         )
 

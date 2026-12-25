@@ -1,6 +1,8 @@
 package sh.hnet.comfychair.ui.components.config
 
 import sh.hnet.comfychair.R
+import sh.hnet.comfychair.model.LoraSelection
+import sh.hnet.comfychair.ui.components.shared.WorkflowItemBase
 import sh.hnet.comfychair.model.SamplerOptions
 import sh.hnet.comfychair.viewmodel.ImageToImageMode
 import sh.hnet.comfychair.viewmodel.ImageToImageUiState
@@ -14,10 +16,6 @@ import sh.hnet.comfychair.viewmodel.TextToVideoUiState
  * These functions use shared helpers from BottomSheetConfigHelpers.kt to reduce duplication.
  * All screens now use UnifiedCallbacks instead of screen-specific callback classes.
  */
-
-// No-op callbacks for when a callback is not provided
-private val noOpString: (String) -> Unit = {}
-private val noOpUnit: () -> Unit = {}
 
 /**
  * Convert TextToImageUiState to BottomSheetConfig.
@@ -64,146 +62,89 @@ fun TextToImageUiState.toBottomSheetConfig(callbacks: UnifiedCallbacks): BottomS
  *
  * Video screens have additional dual-model patterns (highnoise/lownoise).
  */
-fun TextToVideoUiState.toBottomSheetConfig(callbacks: UnifiedCallbacks): BottomSheetConfig {
-    // Start with common model config and add video-specific fields
-    val commonModels = buildCommonModelConfig(this, callbacks)
-
-    return BottomSheetConfig(
-        workflow = WorkflowConfig(
-            selectedWorkflow = selectedWorkflow,
-            availableWorkflows = availableWorkflows,
-            onWorkflowChange = callbacks.onWorkflowChange,
-            onViewWorkflow = callbacks.onViewWorkflow
-        ),
-        prompts = PromptConfig(
-            negativePrompt = negativePrompt,
-            onNegativePromptChange = callbacks.onNegativePromptChange,
-            hasNegativePrompt = capabilities.hasNegativePrompt
-        ),
-        itiConfig = null,
-        models = commonModels.copy(
-            // Add dual-model patterns (e.g., Wan 2.2)
-            highnoiseUnet = if (capabilities.hasHighnoiseUnetName) ModelField(
-                label = R.string.label_highnoise_unet,
-                selectedValue = selectedHighnoiseUnet,
-                options = availableUnets,
-                filteredOptions = filteredUnets,
-                onValueChange = callbacks.onHighnoiseUnetChange ?: noOpString,
-                isVisible = true
-            ) else null,
-            lownoiseUnet = if (capabilities.hasLownoiseUnetName) ModelField(
-                label = R.string.label_lownoise_unet,
-                selectedValue = selectedLownoiseUnet,
-                options = availableUnets,
-                filteredOptions = filteredUnets,
-                onValueChange = callbacks.onLownoiseUnetChange ?: noOpString,
-                isVisible = true
-            ) else null,
-            highnoiseLora = if (capabilities.hasHighnoiseLoraName) ModelField(
-                label = R.string.label_highnoise_lora,
-                selectedValue = selectedHighnoiseLora,
-                options = availableLoras,
-                filteredOptions = filteredLoras,
-                onValueChange = callbacks.onHighnoiseLoraChange ?: noOpString,
-                isVisible = true
-            ) else null,
-            lownoiseLora = if (capabilities.hasLownoiseLoraName) ModelField(
-                label = R.string.label_lownoise_lora,
-                selectedValue = selectedLownoiseLora,
-                options = availableLoras,
-                filteredOptions = filteredLoras,
-                onValueChange = callbacks.onLownoiseLoraChange ?: noOpString,
-                isVisible = true
-            ) else null
-        ),
-        parameters = buildCommonParameterConfig(
-            state = this,
-            callbacks = callbacks,
-            widthField = NumericField(
-                value = width,
-                onValueChange = callbacks.onWidthChange ?: noOpString,
-                error = widthError,
-                isVisible = capabilities.hasWidth
-            ),
-            heightField = NumericField(
-                value = height,
-                onValueChange = callbacks.onHeightChange ?: noOpString,
-                error = heightError,
-                isVisible = capabilities.hasHeight
-            ),
-            megapixelsField = NumericField(
-                value = megapixels,
-                onValueChange = callbacks.onMegapixelsChange ?: noOpString,
-                error = megapixelsError,
-                isVisible = capabilities.hasMegapixels
-            ),
-            lengthField = NumericField(
-                value = length,
-                onValueChange = callbacks.onLengthChange ?: noOpString,
-                error = lengthError,
-                isVisible = capabilities.hasLength
-            ),
-            fpsField = NumericField(
-                value = fps,
-                onValueChange = callbacks.onFpsChange ?: noOpString,
-                error = fpsError,
-                isVisible = capabilities.hasFrameRate
-            )
-        ),
-        lora = LoraConfig(
-            loraName = if (capabilities.hasLoraName) ModelField(
-                label = R.string.label_lora,
-                selectedValue = selectedLoraName,
-                options = availableLoras,
-                filteredOptions = filteredLoras,
-                onValueChange = callbacks.onMandatoryLoraChange ?: noOpString,
-                isVisible = true
-            ) else null,
-            // Primary LoRA chain for single-model workflows (e.g., LTX 2.0)
-            primaryChain = if (capabilities.hasLora) LoraChainField(
-                title = R.string.title_lora_chain,
-                chain = loraChain,
-                availableLoras = availableLoras,
-                onAdd = callbacks.onAddLora ?: {},
-                onRemove = callbacks.onRemoveLora ?: {},
-                onNameChange = callbacks.onLoraNameChange ?: { _, _ -> },
-                onStrengthChange = callbacks.onLoraStrengthChange ?: { _, _ -> },
-                isVisible = true
-            ) else null,
-            // Dual-model LoRA chains (for Wan 2.2 style workflows)
-            highnoiseChain = buildVideoLoraChain(
-                titleResId = R.string.title_highnoise_lora_chain,
-                chain = highnoiseLoraChain,
-                availableLoras = availableLoras,
-                isVisible = capabilities.hasHighnoiseLora,
-                onAdd = callbacks.onAddHighnoiseLora,
-                onRemove = callbacks.onRemoveHighnoiseLora,
-                onNameChange = callbacks.onHighnoiseLoraNameChange,
-                onStrengthChange = callbacks.onHighnoiseLoraStrengthChange
-            ),
-            lownoiseChain = buildVideoLoraChain(
-                titleResId = R.string.title_lownoise_lora_chain,
-                chain = lownoiseLoraChain,
-                availableLoras = availableLoras,
-                isVisible = capabilities.hasLownoiseLora,
-                onAdd = callbacks.onAddLownoiseLora,
-                onRemove = callbacks.onRemoveLownoiseLora,
-                onNameChange = callbacks.onLownoiseLoraNameChange,
-                onStrengthChange = callbacks.onLownoiseLoraStrengthChange
-            )
-        )
+fun TextToVideoUiState.toBottomSheetConfig(callbacks: UnifiedCallbacks): BottomSheetConfig =
+    buildVideoBottomSheetConfig(
+        state = this,
+        callbacks = callbacks,
+        selectedWorkflow = selectedWorkflow,
+        availableWorkflows = availableWorkflows,
+        negativePrompt = negativePrompt,
+        selectedHighnoiseUnet = selectedHighnoiseUnet,
+        selectedLownoiseUnet = selectedLownoiseUnet,
+        selectedHighnoiseLora = selectedHighnoiseLora,
+        selectedLownoiseLora = selectedLownoiseLora,
+        width = width,
+        widthError = widthError,
+        height = height,
+        heightError = heightError,
+        megapixels = megapixels,
+        megapixelsError = megapixelsError,
+        length = length,
+        lengthError = lengthError,
+        fps = fps,
+        fpsError = fpsError,
+        highnoiseLoraChain = highnoiseLoraChain,
+        lownoiseLoraChain = lownoiseLoraChain
     )
-}
 
 /**
  * Convert ImageToVideoUiState to BottomSheetConfig.
  *
  * Very similar to TextToVideoUiState - shares dual-model patterns.
  */
-fun ImageToVideoUiState.toBottomSheetConfig(callbacks: UnifiedCallbacks): BottomSheetConfig {
-    // Start with common model config and add video-specific fields
-    val commonModels = buildCommonModelConfig(this, callbacks)
+fun ImageToVideoUiState.toBottomSheetConfig(callbacks: UnifiedCallbacks): BottomSheetConfig =
+    buildVideoBottomSheetConfig(
+        state = this,
+        callbacks = callbacks,
+        selectedWorkflow = selectedWorkflow,
+        availableWorkflows = availableWorkflows,
+        negativePrompt = negativePrompt,
+        selectedHighnoiseUnet = selectedHighnoiseUnet,
+        selectedLownoiseUnet = selectedLownoiseUnet,
+        selectedHighnoiseLora = selectedHighnoiseLora,
+        selectedLownoiseLora = selectedLownoiseLora,
+        width = width,
+        widthError = widthError,
+        height = height,
+        heightError = heightError,
+        megapixels = megapixels,
+        megapixelsError = megapixelsError,
+        length = length,
+        lengthError = lengthError,
+        fps = fps,
+        fpsError = fpsError,
+        highnoiseLoraChain = highnoiseLoraChain,
+        lownoiseLoraChain = lownoiseLoraChain
+    )
 
+/**
+ * Shared by Text-to-Video and Image-to-Video: the common fields plus the dual-model
+ * (highnoise/lownoise, e.g. Wan 2.2) patterns and the video size/length/fps fields.
+ */
+private fun buildVideoBottomSheetConfig(
+    state: CommonGenerationState,
+    callbacks: UnifiedCallbacks,
+    selectedWorkflow: String,
+    availableWorkflows: List<WorkflowItemBase>,
+    negativePrompt: String,
+    selectedHighnoiseUnet: String,
+    selectedLownoiseUnet: String,
+    selectedHighnoiseLora: String,
+    selectedLownoiseLora: String,
+    width: String,
+    widthError: String?,
+    height: String,
+    heightError: String?,
+    megapixels: String,
+    megapixelsError: String?,
+    length: String,
+    lengthError: String?,
+    fps: String,
+    fpsError: String?,
+    highnoiseLoraChain: List<LoraSelection>,
+    lownoiseLoraChain: List<LoraSelection>
+): BottomSheetConfig {
+    val capabilities = state.capabilities
     return BottomSheetConfig(
         workflow = WorkflowConfig(
             selectedWorkflow = selectedWorkflow,
@@ -217,43 +158,43 @@ fun ImageToVideoUiState.toBottomSheetConfig(callbacks: UnifiedCallbacks): Bottom
             hasNegativePrompt = capabilities.hasNegativePrompt
         ),
         itiConfig = null,
-        models = commonModels.copy(
+        models = buildCommonModelConfig(state, callbacks).copy(
             // Add dual-model patterns (e.g., Wan 2.2)
-            highnoiseUnet = if (capabilities.hasHighnoiseUnetName) ModelField(
-                label = R.string.label_highnoise_unet,
-                selectedValue = selectedHighnoiseUnet,
-                options = availableUnets,
-                filteredOptions = filteredUnets,
-                onValueChange = callbacks.onHighnoiseUnetChange ?: noOpString,
-                isVisible = true
-            ) else null,
-            lownoiseUnet = if (capabilities.hasLownoiseUnetName) ModelField(
-                label = R.string.label_lownoise_unet,
-                selectedValue = selectedLownoiseUnet,
-                options = availableUnets,
-                filteredOptions = filteredUnets,
-                onValueChange = callbacks.onLownoiseUnetChange ?: noOpString,
-                isVisible = true
-            ) else null,
-            highnoiseLora = if (capabilities.hasHighnoiseLoraName) ModelField(
-                label = R.string.label_highnoise_lora,
-                selectedValue = selectedHighnoiseLora,
-                options = availableLoras,
-                filteredOptions = filteredLoras,
-                onValueChange = callbacks.onHighnoiseLoraChange ?: noOpString,
-                isVisible = true
-            ) else null,
-            lownoiseLora = if (capabilities.hasLownoiseLoraName) ModelField(
-                label = R.string.label_lownoise_lora,
-                selectedValue = selectedLownoiseLora,
-                options = availableLoras,
-                filteredOptions = filteredLoras,
-                onValueChange = callbacks.onLownoiseLoraChange ?: noOpString,
-                isVisible = true
-            ) else null
+            highnoiseUnet = modelFieldIf(
+                capabilities.hasHighnoiseUnetName,
+                R.string.label_highnoise_unet,
+                selectedHighnoiseUnet,
+                state.availableUnets,
+                state.filteredUnets,
+                callbacks.onHighnoiseUnetChange
+            ),
+            lownoiseUnet = modelFieldIf(
+                capabilities.hasLownoiseUnetName,
+                R.string.label_lownoise_unet,
+                selectedLownoiseUnet,
+                state.availableUnets,
+                state.filteredUnets,
+                callbacks.onLownoiseUnetChange
+            ),
+            highnoiseLora = modelFieldIf(
+                capabilities.hasHighnoiseLoraName,
+                R.string.label_highnoise_lora,
+                selectedHighnoiseLora,
+                state.availableLoras,
+                state.filteredLoras,
+                callbacks.onHighnoiseLoraChange
+            ),
+            lownoiseLora = modelFieldIf(
+                capabilities.hasLownoiseLoraName,
+                R.string.label_lownoise_lora,
+                selectedLownoiseLora,
+                state.availableLoras,
+                state.filteredLoras,
+                callbacks.onLownoiseLoraChange
+            )
         ),
         parameters = buildCommonParameterConfig(
-            state = this,
+            state = state,
             callbacks = callbacks,
             widthField = NumericField(
                 value = width,
@@ -286,41 +227,23 @@ fun ImageToVideoUiState.toBottomSheetConfig(callbacks: UnifiedCallbacks): Bottom
                 isVisible = capabilities.hasFrameRate
             )
         ),
-        lora = LoraConfig(
-            loraName = if (capabilities.hasLoraName) ModelField(
-                label = R.string.label_lora,
-                selectedValue = selectedLoraName,
-                options = availableLoras,
-                filteredOptions = filteredLoras,
-                onValueChange = callbacks.onMandatoryLoraChange ?: noOpString,
-                isVisible = true
-            ) else null,
-            // Primary LoRA chain for single-model workflows (e.g., LTX 2.0)
-            primaryChain = if (capabilities.hasLora) LoraChainField(
-                title = R.string.title_lora_chain,
-                chain = loraChain,
-                availableLoras = availableLoras,
-                onAdd = callbacks.onAddLora ?: {},
-                onRemove = callbacks.onRemoveLora ?: {},
-                onNameChange = callbacks.onLoraNameChange ?: { _, _ -> },
-                onStrengthChange = callbacks.onLoraStrengthChange ?: { _, _ -> },
-                isVisible = true
-            ) else null,
-            // Dual-model LoRA chains (for Wan 2.2 style workflows)
-            highnoiseChain = buildVideoLoraChain(
+        // Mandatory LoRA + primary chain (single-model workflows like LTX 2.0),
+        // plus the dual-model chains (Wan 2.2 style workflows)
+        lora = buildCommonLoraConfig(state, callbacks).copy(
+            highnoiseChain = buildLoraChainField(
                 titleResId = R.string.title_highnoise_lora_chain,
                 chain = highnoiseLoraChain,
-                availableLoras = availableLoras,
+                availableLoras = state.availableLoras,
                 isVisible = capabilities.hasHighnoiseLora,
                 onAdd = callbacks.onAddHighnoiseLora,
                 onRemove = callbacks.onRemoveHighnoiseLora,
                 onNameChange = callbacks.onHighnoiseLoraNameChange,
                 onStrengthChange = callbacks.onHighnoiseLoraStrengthChange
             ),
-            lownoiseChain = buildVideoLoraChain(
+            lownoiseChain = buildLoraChainField(
                 titleResId = R.string.title_lownoise_lora_chain,
                 chain = lownoiseLoraChain,
-                availableLoras = availableLoras,
+                availableLoras = state.availableLoras,
                 isVisible = capabilities.hasLownoiseLora,
                 onAdd = callbacks.onAddLownoiseLora,
                 onRemove = callbacks.onRemoveLownoiseLora,
@@ -343,7 +266,8 @@ fun ImageToImageUiState.toBottomSheetConfig(callbacks: UnifiedCallbacks): Bottom
     return BottomSheetConfig(
         workflow = WorkflowConfig(
             selectedWorkflow = if (isEditing) selectedEditingWorkflow else selectedWorkflow,
-            availableWorkflows = if (isEditing) editingWorkflows else availableWorkflows,
+            // One merged list; selecting a workflow switches the mode (see onAnyWorkflowChange)
+            availableWorkflows = availableWorkflows + editingWorkflows,
             onWorkflowChange = if (isEditing) {
                 callbacks.onEditingWorkflowChange ?: noOpString
             } else callbacks.onWorkflowChange,
@@ -412,119 +336,119 @@ private fun buildEditingModeModelConfig(
     callbacks: UnifiedCallbacks
 ): ModelConfig {
     return ModelConfig(
-        checkpoint = if (caps.hasCheckpointName) ModelField(
-            label = R.string.label_checkpoint,
-            selectedValue = state.selectedEditingCheckpoint,
-            options = state.availableCheckpoints,
-            filteredOptions = state.filteredCheckpoints,
-            onValueChange = callbacks.onEditingCheckpointChange ?: noOpString,
-            isVisible = true
-        ) else null,
-        unet = if (caps.hasUnetName) ModelField(
-            label = R.string.label_unet,
-            selectedValue = state.selectedEditingUnet,
-            options = state.availableUnets,
-            filteredOptions = state.filteredUnets,
-            onValueChange = callbacks.onEditingUnetChange ?: noOpString,
-            isVisible = true
-        ) else null,
-        vae = if (caps.hasVaeName) ModelField(
-            label = R.string.label_vae,
-            selectedValue = state.selectedEditingVae,
-            options = state.availableVaes,
-            filteredOptions = state.filteredVaes,
-            onValueChange = callbacks.onEditingVaeChange ?: noOpString,
-            isVisible = true
-        ) else null,
-        clip = if (caps.hasClipName) ModelField(
-            label = R.string.label_clip,
-            selectedValue = state.selectedEditingClip,
-            options = state.availableClips,
-            filteredOptions = state.filteredClips,
-            onValueChange = callbacks.onEditingClipChange ?: noOpString,
-            isVisible = true
-        ) else null,
-        clip1 = if (caps.hasClipName1) ModelField(
-            label = R.string.label_clip1,
-            selectedValue = state.selectedEditingClip1,
-            options = state.availableClips,
-            filteredOptions = state.filteredClips1,
-            onValueChange = callbacks.onEditingClip1Change ?: noOpString,
-            isVisible = true
-        ) else null,
-        clip2 = if (caps.hasClipName2) ModelField(
-            label = R.string.label_clip2,
-            selectedValue = state.selectedEditingClip2,
-            options = state.availableClips,
-            filteredOptions = state.filteredClips2,
-            onValueChange = callbacks.onEditingClip2Change ?: noOpString,
-            isVisible = true
-        ) else null,
-        clip3 = if (caps.hasClipName3) ModelField(
-            label = R.string.label_clip3,
-            selectedValue = state.selectedEditingClip3,
-            options = state.availableClips,
-            filteredOptions = state.filteredClips3,
-            onValueChange = callbacks.onEditingClip3Change ?: noOpString,
-            isVisible = true
-        ) else null,
-        clip4 = if (caps.hasClipName4) ModelField(
-            label = R.string.label_clip4,
-            selectedValue = state.selectedEditingClip4,
-            options = state.availableClips,
-            filteredOptions = state.filteredClips4,
-            onValueChange = callbacks.onEditingClip4Change ?: noOpString,
-            isVisible = true
-        ) else null,
-        textEncoder = if (caps.hasTextEncoderName) ModelField(
-            label = R.string.label_text_encoder,
-            selectedValue = state.selectedEditingTextEncoder,
-            options = state.availableTextEncoders,
-            filteredOptions = state.filteredTextEncoders,
-            onValueChange = callbacks.onEditingTextEncoderChange ?: noOpString,
-            isVisible = true
-        ) else null,
-        latentUpscaleModel = if (caps.hasLatentUpscaleModel) ModelField(
-            label = R.string.label_latent_upscale_model,
-            selectedValue = state.selectedEditingLatentUpscaleModel,
-            options = state.availableLatentUpscaleModels,
-            filteredOptions = state.filteredLatentUpscaleModels,
-            onValueChange = callbacks.onEditingLatentUpscaleModelChange ?: noOpString,
-            isVisible = true
-        ) else null,
+        checkpoint = modelFieldIf(
+            caps.hasCheckpointName,
+            R.string.label_checkpoint,
+            state.selectedEditingCheckpoint,
+            state.availableCheckpoints,
+            state.filteredCheckpoints,
+            callbacks.onEditingCheckpointChange
+        ),
+        unet = modelFieldIf(
+            caps.hasUnetName,
+            R.string.label_unet,
+            state.selectedEditingUnet,
+            state.availableUnets,
+            state.filteredUnets,
+            callbacks.onEditingUnetChange
+        ),
+        vae = modelFieldIf(
+            caps.hasVaeName,
+            R.string.label_vae,
+            state.selectedEditingVae,
+            state.availableVaes,
+            state.filteredVaes,
+            callbacks.onEditingVaeChange
+        ),
+        clip = modelFieldIf(
+            caps.hasClipName,
+            R.string.label_clip,
+            state.selectedEditingClip,
+            state.availableClips,
+            state.filteredClips,
+            callbacks.onEditingClipChange
+        ),
+        clip1 = modelFieldIf(
+            caps.hasClipName1,
+            R.string.label_clip1,
+            state.selectedEditingClip1,
+            state.availableClips,
+            state.filteredClips1,
+            callbacks.onEditingClip1Change
+        ),
+        clip2 = modelFieldIf(
+            caps.hasClipName2,
+            R.string.label_clip2,
+            state.selectedEditingClip2,
+            state.availableClips,
+            state.filteredClips2,
+            callbacks.onEditingClip2Change
+        ),
+        clip3 = modelFieldIf(
+            caps.hasClipName3,
+            R.string.label_clip3,
+            state.selectedEditingClip3,
+            state.availableClips,
+            state.filteredClips3,
+            callbacks.onEditingClip3Change
+        ),
+        clip4 = modelFieldIf(
+            caps.hasClipName4,
+            R.string.label_clip4,
+            state.selectedEditingClip4,
+            state.availableClips,
+            state.filteredClips4,
+            callbacks.onEditingClip4Change
+        ),
+        textEncoder = modelFieldIf(
+            caps.hasTextEncoderName,
+            R.string.label_text_encoder,
+            state.selectedEditingTextEncoder,
+            state.availableTextEncoders,
+            state.filteredTextEncoders,
+            callbacks.onEditingTextEncoderChange
+        ),
+        latentUpscaleModel = modelFieldIf(
+            caps.hasLatentUpscaleModel,
+            R.string.label_latent_upscale_model,
+            state.selectedEditingLatentUpscaleModel,
+            state.availableLatentUpscaleModels,
+            state.filteredLatentUpscaleModels,
+            callbacks.onEditingLatentUpscaleModelChange
+        ),
         // Dual-model patterns (for video-style workflows in editing mode)
-        highnoiseUnet = if (caps.hasHighnoiseUnetName) ModelField(
-            label = R.string.label_highnoise_unet,
-            selectedValue = state.selectedEditingHighnoiseUnet,
-            options = state.availableUnets,
-            filteredOptions = null,
-            onValueChange = callbacks.onEditingHighnoiseUnetChange ?: noOpString,
-            isVisible = true
-        ) else null,
-        lownoiseUnet = if (caps.hasLownoiseUnetName) ModelField(
-            label = R.string.label_lownoise_unet,
-            selectedValue = state.selectedEditingLownoiseUnet,
-            options = state.availableUnets,
-            filteredOptions = null,
-            onValueChange = callbacks.onEditingLownoiseUnetChange ?: noOpString,
-            isVisible = true
-        ) else null,
-        highnoiseLora = if (caps.hasHighnoiseLoraName) ModelField(
-            label = R.string.label_highnoise_lora,
-            selectedValue = state.selectedEditingHighnoiseLora,
-            options = state.availableLoras,
-            filteredOptions = null,
-            onValueChange = callbacks.onEditingHighnoiseLoraChange ?: noOpString,
-            isVisible = true
-        ) else null,
-        lownoiseLora = if (caps.hasLownoiseLoraName) ModelField(
-            label = R.string.label_lownoise_lora,
-            selectedValue = state.selectedEditingLownoiseLora,
-            options = state.availableLoras,
-            filteredOptions = null,
-            onValueChange = callbacks.onEditingLownoiseLoraChange ?: noOpString,
-            isVisible = true
-        ) else null
+        highnoiseUnet = modelFieldIf(
+            caps.hasHighnoiseUnetName,
+            R.string.label_highnoise_unet,
+            state.selectedEditingHighnoiseUnet,
+            state.availableUnets,
+            null,
+            callbacks.onEditingHighnoiseUnetChange
+        ),
+        lownoiseUnet = modelFieldIf(
+            caps.hasLownoiseUnetName,
+            R.string.label_lownoise_unet,
+            state.selectedEditingLownoiseUnet,
+            state.availableUnets,
+            null,
+            callbacks.onEditingLownoiseUnetChange
+        ),
+        highnoiseLora = modelFieldIf(
+            caps.hasHighnoiseLoraName,
+            R.string.label_highnoise_lora,
+            state.selectedEditingHighnoiseLora,
+            state.availableLoras,
+            null,
+            callbacks.onEditingHighnoiseLoraChange
+        ),
+        lownoiseLora = modelFieldIf(
+            caps.hasLownoiseLoraName,
+            R.string.label_lownoise_lora,
+            state.selectedEditingLownoiseLora,
+            state.availableLoras,
+            null,
+            callbacks.onEditingLownoiseLoraChange
+        )
     )
 }
 
@@ -617,50 +541,45 @@ private fun buildEditingModeLoraConfig(
     caps: sh.hnet.comfychair.model.WorkflowCapabilities,
     callbacks: UnifiedCallbacks
 ): LoraConfig {
-    // No-op callbacks
-    val noOpInt: (Int) -> Unit = {}
-    val noOpIntString: (Int, String) -> Unit = { _, _ -> }
-    val noOpIntFloat: (Int, Float) -> Unit = { _, _ -> }
-
     return LoraConfig(
-        loraName = if (caps.hasLoraName) ModelField(
-            label = R.string.label_lora,
-            selectedValue = state.selectedEditingLora,
-            options = state.availableLoras,
-            filteredOptions = state.filteredLoras,
-            onValueChange = callbacks.onEditingLoraChange ?: noOpString,
-            isVisible = true
-        ) else null,
-        primaryChain = if (caps.hasLora) LoraChainField(
-            title = R.string.title_lora_chain,
+        loraName = modelFieldIf(
+            caps.hasLoraName,
+            R.string.label_lora,
+            state.selectedEditingLora,
+            state.availableLoras,
+            state.filteredLoras,
+            callbacks.onEditingLoraChange
+        ),
+        primaryChain = buildLoraChainField(
+            titleResId = R.string.title_lora_chain,
             chain = state.editingLoraChain,
             availableLoras = state.availableLoras,
-            onAdd = callbacks.onAddEditingLora ?: noOpUnit,
-            onRemove = callbacks.onRemoveEditingLora ?: noOpInt,
-            onNameChange = callbacks.onEditingLoraNameChange ?: noOpIntString,
-            onStrengthChange = callbacks.onEditingLoraStrengthChange ?: noOpIntFloat,
-            isVisible = true
-        ) else null,
+            isVisible = caps.hasLora,
+            onAdd = callbacks.onAddEditingLora,
+            onRemove = callbacks.onRemoveEditingLora,
+            onNameChange = callbacks.onEditingLoraNameChange,
+            onStrengthChange = callbacks.onEditingLoraStrengthChange
+        ),
         // Dual LoRA chains (for video-style workflows in editing mode)
-        highnoiseChain = if (caps.hasHighnoiseLora) LoraChainField(
-            title = R.string.title_highnoise_lora_chain,
+        highnoiseChain = buildLoraChainField(
+            titleResId = R.string.title_highnoise_lora_chain,
             chain = state.editingHighnoiseLoraChain,
             availableLoras = state.availableLoras,
-            onAdd = callbacks.onAddEditingHighnoiseLora ?: noOpUnit,
-            onRemove = callbacks.onRemoveEditingHighnoiseLora ?: noOpInt,
-            onNameChange = callbacks.onEditingHighnoiseLoraNameChange ?: noOpIntString,
-            onStrengthChange = callbacks.onEditingHighnoiseLoraStrengthChange ?: noOpIntFloat,
-            isVisible = true
-        ) else null,
-        lownoiseChain = if (caps.hasLownoiseLora) LoraChainField(
-            title = R.string.title_lownoise_lora_chain,
+            isVisible = caps.hasHighnoiseLora,
+            onAdd = callbacks.onAddEditingHighnoiseLora,
+            onRemove = callbacks.onRemoveEditingHighnoiseLora,
+            onNameChange = callbacks.onEditingHighnoiseLoraNameChange,
+            onStrengthChange = callbacks.onEditingHighnoiseLoraStrengthChange
+        ),
+        lownoiseChain = buildLoraChainField(
+            titleResId = R.string.title_lownoise_lora_chain,
             chain = state.editingLownoiseLoraChain,
             availableLoras = state.availableLoras,
-            onAdd = callbacks.onAddEditingLownoiseLora ?: noOpUnit,
-            onRemove = callbacks.onRemoveEditingLownoiseLora ?: noOpInt,
-            onNameChange = callbacks.onEditingLownoiseLoraNameChange ?: noOpIntString,
-            onStrengthChange = callbacks.onEditingLownoiseLoraStrengthChange ?: noOpIntFloat,
-            isVisible = true
-        ) else null
+            isVisible = caps.hasLownoiseLora,
+            onAdd = callbacks.onAddEditingLownoiseLora,
+            onRemove = callbacks.onRemoveEditingLownoiseLora,
+            onNameChange = callbacks.onEditingLownoiseLoraNameChange,
+            onStrengthChange = callbacks.onEditingLownoiseLoraStrengthChange
+        )
     )
 }

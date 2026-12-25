@@ -2,6 +2,7 @@
   "name": "Z-Image Turbo",
   "description": "Inpainting workflow using Z-Image Turbo model",
   "defaults": {
+    "megapixels": 1.0,
     "steps": 9,
     "cfg": 1.0,
     "sampler_name": "euler",
@@ -58,7 +59,7 @@
       "class_type": "CLIPLoader",
       "inputs": {
         "clip_name": "{{clip_name}}",
-        "type": "stable_diffusion",
+        "type": "lumina2",
         "device": "default"
       },
       "_meta": {
@@ -81,6 +82,18 @@
       },
       "_meta": {
         "title": "Load Image"
+      }
+    },
+    "12": {
+      "class_type": "ImageScaleToTotalPixels",
+      "inputs": {
+        "upscale_method": "lanczos",
+        "megapixels": "{{megapixels}}",
+        "resolution_steps": 1,
+        "image": ["4", 0]
+      },
+      "_meta": {
+        "title": "ImageScaleToTotalPixels"
       }
     },
     "5": {
@@ -110,7 +123,7 @@
         "positive": ["5", 0],
         "negative": ["6", 0],
         "vae": ["3", 0],
-        "pixels": ["4", 0],
+        "pixels": ["12", 0],
         "mask": ["4", 1]
       },
       "_meta": {
@@ -151,7 +164,7 @@
         "x": 0,
         "y": 0,
         "resize_source": false,
-        "destination": ["4", 0],
+        "destination": ["12", 0],
         "source": ["9", 0],
         "mask": ["4", 1]
       },

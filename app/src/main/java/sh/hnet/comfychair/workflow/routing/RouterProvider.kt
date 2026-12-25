@@ -17,12 +17,6 @@ object RouterProvider {
     )
 
     /**
-     * Get a router by its ID.
-     * Returns null if the ID is not registered.
-     */
-    fun getRouter(id: String): EdgeRouter? = routers[id]
-
-    /**
      * Get the default router (Hermite).
      */
     fun getDefault(): EdgeRouter = routers[DEFAULT_ROUTER_ID]!!
@@ -35,9 +29,4 @@ object RouterProvider {
         val savedId = AppSettings.getEdgeRouterId(context)
         return routers[savedId] ?: getDefault()
     }
-
-    /**
-     * Get all available routers for settings UI.
-     */
-    fun getAvailable(): List<EdgeRouter> = routers.values.toList()
 }

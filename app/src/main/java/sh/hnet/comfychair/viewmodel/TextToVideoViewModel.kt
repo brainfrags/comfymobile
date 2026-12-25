@@ -185,6 +185,9 @@ class TextToVideoViewModel : BaseGenerationViewModel<TextToVideoUiState, TextToV
 
     override val initialState = TextToVideoUiState()
 
+    override val eventOwnerId: String
+        get() = OWNER_ID
+
     // Constants
     companion object {
         private const val TAG = "TextToVideo"
@@ -205,38 +208,23 @@ class TextToVideoViewModel : BaseGenerationViewModel<TextToVideoUiState, TextToV
                 _uiState.update { state ->
                     // Apply deferred selections first, then validate or fall back to first available
                     // Single-model patterns
-                    val checkpoint = state.deferredCheckpoint?.takeIf { it in cache.checkpoints }
-                        ?: validateModelSelection(state.selectedCheckpoint, cache.checkpoints)
-                    val unet = state.deferredUnet?.takeIf { it in cache.unets }
-                        ?: validateModelSelection(state.selectedUnet, cache.unets)
-                    val loraName = state.deferredLoraName?.takeIf { it in cache.loras }
-                        ?: validateModelSelection(state.selectedLoraName, cache.loras)
+                    val checkpoint = resolveModel(state.deferredCheckpoint, state.selectedCheckpoint, cache.checkpoints)
+                    val unet = resolveModel(state.deferredUnet, state.selectedUnet, cache.unets)
+                    val loraName = resolveModel(state.deferredLoraName, state.selectedLoraName, cache.loras)
                     // Dual-model patterns
-                    val highnoiseUnet = state.deferredHighnoiseUnet?.takeIf { it in cache.unets }
-                        ?: validateModelSelection(state.selectedHighnoiseUnet, cache.unets)
-                    val lownoiseUnet = state.deferredLownoiseUnet?.takeIf { it in cache.unets }
-                        ?: validateModelSelection(state.selectedLownoiseUnet, cache.unets)
-                    val highnoiseLora = state.deferredHighnoiseLora?.takeIf { it in cache.loras }
-                        ?: validateModelSelection(state.selectedHighnoiseLora, cache.loras)
-                    val lownoiseLora = state.deferredLownoiseLora?.takeIf { it in cache.loras }
-                        ?: validateModelSelection(state.selectedLownoiseLora, cache.loras)
+                    val highnoiseUnet = resolveModel(state.deferredHighnoiseUnet, state.selectedHighnoiseUnet, cache.unets)
+                    val lownoiseUnet = resolveModel(state.deferredLownoiseUnet, state.selectedLownoiseUnet, cache.unets)
+                    val highnoiseLora = resolveModel(state.deferredHighnoiseLora, state.selectedHighnoiseLora, cache.loras)
+                    val lownoiseLora = resolveModel(state.deferredLownoiseLora, state.selectedLownoiseLora, cache.loras)
                     // Common
-                    val vae = state.deferredVae?.takeIf { it in cache.vaes }
-                        ?: validateModelSelection(state.selectedVae, cache.vaes)
-                    val clip = state.deferredClip?.takeIf { it in cache.clips }
-                        ?: validateModelSelection(state.selectedClip, cache.clips)
-                    val clip1 = state.deferredClip1?.takeIf { it in cache.clips }
-                        ?: validateModelSelection(state.selectedClip1, cache.clips)
-                    val clip2 = state.deferredClip2?.takeIf { it in cache.clips }
-                        ?: validateModelSelection(state.selectedClip2, cache.clips)
-                    val clip3 = state.deferredClip3?.takeIf { it in cache.clips }
-                        ?: validateModelSelection(state.selectedClip3, cache.clips)
-                    val clip4 = state.deferredClip4?.takeIf { it in cache.clips }
-                        ?: validateModelSelection(state.selectedClip4, cache.clips)
-                    val textEncoder = state.deferredTextEncoder?.takeIf { it in cache.textEncoders }
-                        ?: validateModelSelection(state.selectedTextEncoder, cache.textEncoders)
-                    val latentUpscaleModel = state.deferredLatentUpscaleModel?.takeIf { it in cache.latentUpscaleModels }
-                        ?: validateModelSelection(state.selectedLatentUpscaleModel, cache.latentUpscaleModels)
+                    val vae = resolveModel(state.deferredVae, state.selectedVae, cache.vaes)
+                    val clip = resolveModel(state.deferredClip, state.selectedClip, cache.clips)
+                    val clip1 = resolveModel(state.deferredClip1, state.selectedClip1, cache.clips)
+                    val clip2 = resolveModel(state.deferredClip2, state.selectedClip2, cache.clips)
+                    val clip3 = resolveModel(state.deferredClip3, state.selectedClip3, cache.clips)
+                    val clip4 = resolveModel(state.deferredClip4, state.selectedClip4, cache.clips)
+                    val textEncoder = resolveModel(state.deferredTextEncoder, state.selectedTextEncoder, cache.textEncoders)
+                    val latentUpscaleModel = resolveModel(state.deferredLatentUpscaleModel, state.selectedLatentUpscaleModel, cache.latentUpscaleModels)
 
                     state.copy(
                         availableCheckpoints = cache.checkpoints,
@@ -783,115 +771,69 @@ class TextToVideoViewModel : BaseGenerationViewModel<TextToVideoUiState, TextToV
         }
     }
 
+    // LoRA chain edits: each updates one chain and persists only when it changed
+
+    private fun editLoraChain(edit: (TextToVideoUiState, List<LoraSelection>) -> List<LoraSelection>) {
+        if (updateLoraChain({ it.loraChain }, { s, c -> s.copy(loraChain = c) }, edit)) savePreferences()
+    }
+
+    private fun editHighnoiseLoraChain(edit: (TextToVideoUiState, List<LoraSelection>) -> List<LoraSelection>) {
+        if (updateLoraChain({ it.highnoiseLoraChain }, { s, c -> s.copy(highnoiseLoraChain = c) }, edit)) savePreferences()
+    }
+
+    private fun editLownoiseLoraChain(edit: (TextToVideoUiState, List<LoraSelection>) -> List<LoraSelection>) {
+        if (updateLoraChain({ it.lownoiseLoraChain }, { s, c -> s.copy(lownoiseLoraChain = c) }, edit)) savePreferences()
+    }
+
     // Primary LoRA chain operations (for single-model workflows like LTX 2.0)
     fun onAddLora() {
-        val state = _uiState.value
-        val newChain = LoraChainManager.addLora(state.loraChain, state.availableLoras)
-        if (newChain === state.loraChain) return // No change
-
-        _uiState.value = state.copy(loraChain = newChain)
-        savePreferences()
+        editLoraChain { s, c -> LoraChainManager.addLora(c, s.availableLoras) }
     }
 
     fun onRemoveLora(index: Int) {
-        val state = _uiState.value
-        val newChain = LoraChainManager.removeLora(state.loraChain, index)
-        if (newChain === state.loraChain) return // No change
-
-        _uiState.value = state.copy(loraChain = newChain)
-        savePreferences()
+        editLoraChain { _, c -> LoraChainManager.removeLora(c, index) }
     }
 
     fun onLoraNameChange(index: Int, name: String) {
-        val state = _uiState.value
-        val newChain = LoraChainManager.updateLoraName(state.loraChain, index, name)
-        if (newChain === state.loraChain) return // No change
-
-        _uiState.value = state.copy(loraChain = newChain)
-        savePreferences()
+        editLoraChain { _, c -> LoraChainManager.updateLoraName(c, index, name) }
     }
 
     fun onLoraStrengthChange(index: Int, strength: Float) {
-        val state = _uiState.value
-        val newChain = LoraChainManager.updateLoraStrength(state.loraChain, index, strength)
-        if (newChain === state.loraChain) return // No change
-
-        _uiState.value = state.copy(loraChain = newChain)
-        savePreferences()
+        editLoraChain { _, c -> LoraChainManager.updateLoraStrength(c, index, strength) }
     }
 
     // High noise LoRA chain operations
     fun onAddHighnoiseLora() {
-        val state = _uiState.value
-        val newChain = LoraChainManager.addLora(state.highnoiseLoraChain, state.availableLoras)
-        if (newChain === state.highnoiseLoraChain) return // No change
-
-        _uiState.value = state.copy(highnoiseLoraChain = newChain)
-        savePreferences()
+        editHighnoiseLoraChain { s, c -> LoraChainManager.addLora(c, s.availableLoras) }
     }
 
     fun onRemoveHighnoiseLora(index: Int) {
-        val state = _uiState.value
-        val newChain = LoraChainManager.removeLora(state.highnoiseLoraChain, index)
-        if (newChain === state.highnoiseLoraChain) return // No change
-
-        _uiState.value = state.copy(highnoiseLoraChain = newChain)
-        savePreferences()
+        editHighnoiseLoraChain { _, c -> LoraChainManager.removeLora(c, index) }
     }
 
     fun onHighnoiseLoraChainNameChange(index: Int, name: String) {
-        val state = _uiState.value
-        val newChain = LoraChainManager.updateLoraName(state.highnoiseLoraChain, index, name)
-        if (newChain === state.highnoiseLoraChain) return // No change
-
-        _uiState.value = state.copy(highnoiseLoraChain = newChain)
-        savePreferences()
+        editHighnoiseLoraChain { _, c -> LoraChainManager.updateLoraName(c, index, name) }
     }
 
     fun onHighnoiseLoraChainStrengthChange(index: Int, strength: Float) {
-        val state = _uiState.value
-        val newChain = LoraChainManager.updateLoraStrength(state.highnoiseLoraChain, index, strength)
-        if (newChain === state.highnoiseLoraChain) return // No change
-
-        _uiState.value = state.copy(highnoiseLoraChain = newChain)
-        savePreferences()
+        editHighnoiseLoraChain { _, c -> LoraChainManager.updateLoraStrength(c, index, strength) }
     }
 
     // Low noise LoRA chain operations
     fun onAddLownoiseLora() {
-        val state = _uiState.value
-        val newChain = LoraChainManager.addLora(state.lownoiseLoraChain, state.availableLoras)
-        if (newChain === state.lownoiseLoraChain) return // No change
-
-        _uiState.value = state.copy(lownoiseLoraChain = newChain)
-        savePreferences()
+        editLownoiseLoraChain { s, c -> LoraChainManager.addLora(c, s.availableLoras) }
     }
 
     fun onRemoveLownoiseLora(index: Int) {
-        val state = _uiState.value
-        val newChain = LoraChainManager.removeLora(state.lownoiseLoraChain, index)
-        if (newChain === state.lownoiseLoraChain) return // No change
-
-        _uiState.value = state.copy(lownoiseLoraChain = newChain)
-        savePreferences()
+        editLownoiseLoraChain { _, c -> LoraChainManager.removeLora(c, index) }
     }
 
     fun onLownoiseLoraChainNameChange(index: Int, name: String) {
-        val state = _uiState.value
-        val newChain = LoraChainManager.updateLoraName(state.lownoiseLoraChain, index, name)
-        if (newChain === state.lownoiseLoraChain) return // No change
-
-        _uiState.value = state.copy(lownoiseLoraChain = newChain)
-        savePreferences()
+        editLownoiseLoraChain { _, c -> LoraChainManager.updateLoraName(c, index, name) }
     }
 
     fun onLownoiseLoraChainStrengthChange(index: Int, strength: Float) {
-        val state = _uiState.value
-        val newChain = LoraChainManager.updateLoraStrength(state.lownoiseLoraChain, index, strength)
-        if (newChain === state.lownoiseLoraChain) return // No change
-
-        _uiState.value = state.copy(lownoiseLoraChain = newChain)
-        savePreferences()
+        editLownoiseLoraChain { _, c -> LoraChainManager.updateLoraStrength(c, index, strength) }
     }
 
     fun onPreviewBitmapChange(bitmap: Bitmap) {
@@ -1055,22 +997,6 @@ class TextToVideoViewModel : BaseGenerationViewModel<TextToVideoUiState, TextToV
     }
 
     /**
-     * Stop listening for generation events.
-     * Note: We keep the refs if generation is still running,
-     * as the handler may still be called for completion events.
-     */
-    fun stopListening(generationViewModel: GenerationViewModel) {
-        generationViewModel.unregisterEventHandler(OWNER_ID)
-        // Only clear refs if no generation is active (handler was actually unregistered)
-        // If generation is running, the handler is kept and needs the refs
-        if (!generationViewModel.generationState.value.isGenerating) {
-            if (generationViewModelRef == generationViewModel) {
-                generationViewModelRef = null
-            }
-        }
-    }
-
-    /**
      * Handle generation events from the GenerationViewModel.
      */
     private fun handleGenerationEvent(event: GenerationEvent) {
@@ -1084,8 +1010,7 @@ class TextToVideoViewModel : BaseGenerationViewModel<TextToVideoUiState, TextToV
             }
             is GenerationEvent.ConnectionLostDuringGeneration -> {
                 viewModelScope.launch {
-                    val message = applicationContext?.getString(R.string.msg_connection_lost_generation_may_continue)
-                        ?: "Connection lost. Will check for completion when reconnected."
+                    val message = connectionLostMessage()
                     _events.emit(TextToVideoEvent.ShowToastMessage(message))
                 }
                 // DON'T clear state - generation may still be running on server

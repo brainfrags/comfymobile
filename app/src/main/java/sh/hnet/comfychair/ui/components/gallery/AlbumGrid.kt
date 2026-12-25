@@ -26,6 +26,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.MobileOff
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -62,7 +64,7 @@ import sh.hnet.comfychair.ui.components.rememberGalleryThumbnail
 
 /**
  * Album list: cover, name and item count per album, plus a "new album" tile.
- * Hold an album for its menu (rename, show/hide, delete); hold and drag it to move it.
+ * Hold an album for its menu (rename, show/hide, keep on phone or not, delete); hold and drag it to move it.
  */
 @Composable
 fun AlbumGrid(
@@ -70,13 +72,17 @@ fun AlbumGrid(
     counts: Map<String, Int>,
     covers: Map<String, GalleryItem>,
     hiddenIds: Set<String>,
+    noCacheIds: Set<String> = emptySet(),
     onOpen: (String) -> Unit,
     onNewAlbum: () -> Unit,
     onReorderStart: () -> Unit,
     onMove: (fromId: String, toId: String) -> Unit,
     onRename: (GalleryAlbum) -> Unit,
     onToggleHidden: (GalleryAlbum) -> Unit,
-    onDelete: (GalleryAlbum) -> Unit
+    onToggleNoCache: (GalleryAlbum) -> Unit = {},
+    onDelete: (GalleryAlbum) -> Unit,
+    /** Folders can be created, renamed and deleted (connected to the PC) */
+    canEdit: Boolean = true
 ) {
     val haptics = LocalHapticFeedback.current
     val gridState = rememberLazyGridState()
@@ -144,36 +150,49 @@ fun AlbumGrid(
     ) {
         items(albums, key = { it.id }) { album ->
             val isHidden = album.id in hiddenIds
+            val isNoCache = album.id in noCacheIds
             Box(modifier = drag.cellModifier(album.id, Modifier.animateItem())) {
                 AlbumTile(
                     album = album,
                     count = counts[album.id] ?: 0,
                     cover = covers[album.id],
                     isHidden = isHidden,
+                    isNoCache = isNoCache,
                     modifier = Modifier
                         .clip(MaterialTheme.shapes.medium)
                         .clickable { onOpen(album.id) }
                 )
                 DropdownMenu(expanded = menuAlbumId == album.id, onDismissRequest = { menuAlbumId = null }) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.workflow_menu_rename)) },
-                        leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
-                        onClick = { menuAlbumId = null; onRename(album) }
-                    )
+                    if (canEdit) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.workflow_menu_rename)) },
+                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                            onClick = { menuAlbumId = null; onRename(album) }
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text(stringResource(if (isHidden) R.string.gallery_unhide_album else R.string.gallery_hide_album)) },
                         leadingIcon = { Icon(if (isHidden) Icons.Default.Visibility else Icons.Default.VisibilityOff, contentDescription = null) },
                         onClick = { menuAlbumId = null; onToggleHidden(album) }
                     )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.button_delete), color = MaterialTheme.colorScheme.error) },
-                        leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-                        onClick = { menuAlbumId = null; onDelete(album) }
-                    )
+                    if (AlbumRepository.isFolder(album.id)) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(if (isNoCache) R.string.gallery_album_cache else R.string.gallery_album_no_cache)) },
+                            leadingIcon = { Icon(if (isNoCache) Icons.Default.PhoneAndroid else Icons.Default.MobileOff, contentDescription = null) },
+                            onClick = { menuAlbumId = null; onToggleNoCache(album) }
+                        )
+                    }
+                    if (canEdit) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.button_delete), color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                            onClick = { menuAlbumId = null; onDelete(album) }
+                        )
+                    }
                 }
             }
         }
-        item(key = "new_album") {
+        if (canEdit) item(key = "new_album") {
             Column(
                 modifier = Modifier
                     .clip(MaterialTheme.shapes.medium)
@@ -205,6 +224,7 @@ private fun AlbumTile(
     count: Int,
     cover: GalleryItem?,
     isHidden: Boolean,
+    isNoCache: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -246,6 +266,15 @@ private fun AlbumTile(
                 Icon(
                     Icons.Default.VisibilityOff,
                     contentDescription = stringResource(R.string.gallery_hidden_album),
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+            }
+            if (isNoCache) {
+                Icon(
+                    Icons.Default.MobileOff,
+                    contentDescription = stringResource(R.string.gallery_album_no_cache),
                     modifier = Modifier.size(16.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )

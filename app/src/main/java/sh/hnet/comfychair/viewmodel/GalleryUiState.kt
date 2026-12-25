@@ -12,7 +12,9 @@ enum class GalleryViewMode(val columns: Int, val square: Boolean) {
     GRID_2(2, true),
     GRID_3(3, true),
     GRID_4(4, true),
+    GRID_6(6, true),
     MASONRY(2, false),
+    MASONRY_4(4, false),
     SINGLE(1, false)
 }
 
@@ -125,6 +127,8 @@ data class GalleryUiState(
     val albums: List<GalleryAlbum> = emptyList(),
     /** IDs of the albums hidden from the album list */
     val hiddenAlbumIds: Set<String> = emptySet(),
+    /** Folders whose items are not kept on the phone */
+    val noCacheAlbumIds: Set<String> = emptySet(),
     val showHiddenAlbums: Boolean = false,
     /** null = all items */
     val selectedAlbumId: String? = null,
@@ -142,10 +146,10 @@ data class GalleryUiState(
     val rootDuplicates: List<Pair<String, String>>? = null,
     /** Files are being moved between album folders */
     val isMoving: Boolean = false,
-    /** Move mode: a tap picks an image, arrows on it move it (no selecting) */
+    /** Move mode: images are held and dragged to a new place (no selecting) */
     val isMoveMode: Boolean = false,
-    /** [GalleryItem.key] of the image picked in move mode */
-    val movingKey: String? = null
+    /** Connected with the ComfyMobile extension: files can be moved, deleted, put in folders */
+    val canEditFiles: Boolean = false
 ) {
     val selectedAlbum: GalleryAlbum?
         get() = albums.firstOrNull { it.id == selectedAlbumId }
@@ -185,8 +189,7 @@ internal data class GalleryViewState(
     val isSelectionMode: Boolean = false,
     val isMoving: Boolean = false,
     val rootDuplicates: List<Pair<String, String>>? = null,
-    val isMoveMode: Boolean = false,
-    val movingKey: String? = null
+    val isMoveMode: Boolean = false
 )
 
 /** The gallery's data as the repositories hold it. */
@@ -198,7 +201,8 @@ internal class GallerySource(
     val albums: List<GalleryAlbum>,
     val currentAlbumId: String?,
     val isLoading: Boolean,
-    val isRefreshing: Boolean
+    val isRefreshing: Boolean,
+    val canEditFiles: Boolean
 )
 
 /** What the gallery screen shows for [source] with the view settings [view]. */
@@ -234,6 +238,7 @@ internal fun buildGalleryUiState(source: GallerySource, view: GalleryViewState):
         albumSortOrder = view.albumSortOrder,
         albums = view.albumSortOrder.apply(shownAlbums, albumItems, source.items, source.library.albumOrder),
         hiddenAlbumIds = hidden,
+        noCacheAlbumIds = source.library.noCacheAlbums,
         showHiddenAlbums = view.showHiddenAlbums,
         selectedAlbumId = album?.id,
         albumCounts = albumItems.mapValues { it.value.size },
@@ -248,11 +253,11 @@ internal fun buildGalleryUiState(source: GallerySource, view: GalleryViewState):
         isSelectionMode = view.isSelectionMode,
         trashCount = source.trashed.size,
         rootDuplicates = view.rootDuplicates,
-        isMoving = view.isMoving
+        isMoving = view.isMoving,
+        canEditFiles = source.canEditFiles
     ).withMoveMode(view)
 }
 
-/** Move mode only where items can be moved; the picked image only while it is shown. */
+/** Move mode only where items can be moved. */
 private fun GalleryUiState.withMoveMode(view: GalleryViewState): GalleryUiState =
-    if (!view.isMoveMode || !canReorder) this
-    else copy(isMoveMode = true, movingKey = view.movingKey?.takeIf { key -> items.any { it.key == key } })
+    if (view.isMoveMode && canReorder) copy(isMoveMode = true) else this

@@ -126,22 +126,4 @@ class CredentialStorage(context: Context) {
         DebugLogger.d(TAG, "Deleted credentials for server $serverId")
     }
 
-    /**
-     * Check if credentials exist for a server.
-     */
-    fun hasCredentials(serverId: String, authType: AuthType): Boolean {
-        return when (authType) {
-            AuthType.NONE -> true
-            AuthType.BASIC -> {
-                prefs.getString("$KEY_USERNAME_PREFIX$serverId", null) != null &&
-                    prefs.getString("$KEY_PASSWORD_PREFIX$serverId", null) != null
-            }
-            AuthType.BEARER -> {
-                prefs.getString("$KEY_TOKEN_PREFIX$serverId", null) != null
-            }
-            AuthType.BROWSER -> {
-                prefs.getString("$KEY_COOKIES_PREFIX$serverId", null) != null
-            }
-        }
-    }
 }

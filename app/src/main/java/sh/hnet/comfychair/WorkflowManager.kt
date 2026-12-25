@@ -22,53 +22,6 @@ import java.io.File
 import java.io.InputStream
 
 /**
- * Workflow types supported by ComfyChair
- */
-enum class WorkflowType {
-    TTI,              // Text-to-Image
-    ITI_INPAINTING,   // Image-to-Image Inpainting
-    ITI_EDITING,      // Image-to-Image Editing
-    TTV,              // Text-to-Video
-    ITV               // Image-to-Video
-}
-
-/**
- * Display utilities for WorkflowType in Compose UI.
- * Provides stable list of types with their string resource IDs.
- */
-object WorkflowTypeDisplay {
-    /**
-     * All workflow types with their display name string resource IDs.
-     * Use this instead of creating lists inline to avoid recomposition.
-     */
-    val allTypes: List<Pair<WorkflowType, Int>> = listOf(
-        WorkflowType.TTI to R.string.workflow_section_tti,
-        WorkflowType.ITI_INPAINTING to R.string.workflow_section_iti_inpainting,
-        WorkflowType.ITI_EDITING to R.string.workflow_section_iti_editing,
-        WorkflowType.TTV to R.string.workflow_section_ttv,
-        WorkflowType.ITV to R.string.workflow_section_itv
-    )
-
-    /**
-     * Get the display name string resource ID for a workflow type.
-     */
-    fun getDisplayNameResId(type: WorkflowType): Int {
-        return allTypes.first { it.first == type }.second
-    }
-}
-
-/**
- * Result of workflow validation
- */
-sealed class WorkflowValidationResult {
-    object Success : WorkflowValidationResult()
-    data class InvalidFilename(val message: String) : WorkflowValidationResult()
-    data class InvalidJson(val message: String) : WorkflowValidationResult()
-    data class MissingPlaceholders(val missing: List<String>) : WorkflowValidationResult()
-    data class MissingKeys(val missing: List<String>) : WorkflowValidationResult()
-}
-
-/**
  * WorkflowManager - Manages ComfyUI workflow JSON files
  *
  * This singleton handles:
@@ -123,9 +76,7 @@ object WorkflowManager {
         }
     }
 
-    // Constants - delegate to WorkflowJsonAnalyzer
-    val REQUIRED_PLACEHOLDERS get() = WorkflowJsonAnalyzer.REQUIRED_PLACEHOLDERS
-    val REQUIRED_PATTERNS get() = WorkflowJsonAnalyzer.REQUIRED_PATTERNS
+    // Constant - delegates to WorkflowJsonAnalyzer
     val PREFIX_TO_TYPE get() = WorkflowJsonAnalyzer.PREFIX_TO_TYPE
 
     // Available workflows loaded from res/raw and user storage
@@ -276,10 +227,6 @@ object WorkflowManager {
     /** Detect workflow type by analyzing JSON content */
     fun detectWorkflowType(jsonContent: String): WorkflowType? =
         WorkflowJsonAnalyzer.detectWorkflowType(jsonContent)
-
-    /** Validate workflow JSON against type requirements */
-    fun validateWorkflow(jsonContent: String, type: WorkflowType): WorkflowValidationResult =
-        WorkflowJsonAnalyzer.validateWorkflow(jsonContent, type)
 
     /** Validate workflow JSON by checking for required input keys */
     fun validateWorkflowKeys(jsonContent: String, type: WorkflowType): WorkflowValidationResult =
@@ -631,9 +578,68 @@ object WorkflowManager {
             return Result.failure(Exception("Invalid JSON: ${e.message}"))
         }
 
+        val (finalJson, defaults) = buildMappedWorkflowJson(json, name, description, type, fieldMappings)
+
+        // Generate filename
+        val filename = generateFilename(type, name)
+
+        // Check for duplicate filename
+        if (isFilenameExists(filename)) {
+            return Result.failure(Exception("Workflow with this name already exists"))
+        }
+
+        // Save file
+        val dir = File(applicationContext.filesDir, USER_WORKFLOWS_DIR)
+        if (!dir.exists()) dir.mkdirs()
+
+        val file = File(dir, filename)
+        try {
+            file.writeText(finalJson.toString(2))
+        } catch (e: Exception) {
+            return Result.failure(Exception("Failed to save workflow: ${e.message ?: ""}"))
+        }
+
+        // Save metadata with UUID
+        val id = UuidUtils.generateRandomId()
+        val prefs = applicationContext.getSharedPreferences(USER_WORKFLOWS_PREFS, Context.MODE_PRIVATE)
+        val existingJson = prefs.getString(USER_WORKFLOWS_KEY, null)
+        val metadataArray = if (existingJson != null) JSONArray(existingJson) else JSONArray()
+
+        val newMetadata = JSONObject().apply {
+            put("id", id)
+            put("name", name)
+            put("description", description)
+            put("type", type.name)
+            put("filename", filename)
+        }
+        metadataArray.put(newMetadata)
+
+        prefs.edit().putString(USER_WORKFLOWS_KEY, metadataArray.toString()).apply()
+
+        val workflow = Workflow(id, name, description, finalJson.toString(2), type, isBuiltIn = false, defaults)
+        workflows.add(workflow)
+
+        _workflowsVersion.value++
+        return Result.success(workflow)
+    }
+
+    /**
+     * Shared by [addUserWorkflowWithMapping] and [updateUserWorkflowWithMapping]:
+     * replaces mapped input values with placeholders, clears stale/unmapped placeholders,
+     * extracts defaults from the original values and builds the wrapped workflow JSON.
+     * Note: [json] is modified in place.
+     *
+     * @return The wrapped workflow JSON and the extracted defaults
+     */
+    private fun buildMappedWorkflowJson(
+        json: JSONObject,
+        name: String,
+        description: String,
+        type: WorkflowType,
+        fieldMappings: Map<String, Pair<String, String>>  // fieldKey -> (nodeId, inputKey)
+    ): Pair<JSONObject, WorkflowDefaults> {
         // Check if already wrapped
         val isWrapped = json.has("nodes") && json.optJSONObject("nodes") != null
-
         val nodesJson = if (isWrapped) json.getJSONObject("nodes") else json
 
         // Extract original values before replacing with placeholders to create defaults
@@ -765,47 +771,7 @@ object WorkflowManager {
             }
         }
 
-        // Generate filename
-        val filename = generateFilename(type, name)
-
-        // Check for duplicate filename
-        if (isFilenameExists(filename)) {
-            return Result.failure(Exception("Workflow with this name already exists"))
-        }
-
-        // Save file
-        val dir = File(applicationContext.filesDir, USER_WORKFLOWS_DIR)
-        if (!dir.exists()) dir.mkdirs()
-
-        val file = File(dir, filename)
-        try {
-            file.writeText(finalJson.toString(2))
-        } catch (e: Exception) {
-            return Result.failure(Exception("Failed to save workflow: ${e.message ?: ""}"))
-        }
-
-        // Save metadata with UUID
-        val id = UuidUtils.generateRandomId()
-        val prefs = applicationContext.getSharedPreferences(USER_WORKFLOWS_PREFS, Context.MODE_PRIVATE)
-        val existingJson = prefs.getString(USER_WORKFLOWS_KEY, null)
-        val metadataArray = if (existingJson != null) JSONArray(existingJson) else JSONArray()
-
-        val newMetadata = JSONObject().apply {
-            put("id", id)
-            put("name", name)
-            put("description", description)
-            put("type", type.name)
-            put("filename", filename)
-        }
-        metadataArray.put(newMetadata)
-
-        prefs.edit().putString(USER_WORKFLOWS_KEY, metadataArray.toString()).apply()
-
-        val workflow = Workflow(id, name, description, finalJson.toString(2), type, isBuiltIn = false, defaults)
-        workflows.add(workflow)
-
-        _workflowsVersion.value++
-        return Result.success(workflow)
+        return finalJson to defaults
     }
 
     /**
@@ -833,133 +799,13 @@ object WorkflowManager {
             return Result.failure(Exception("Invalid JSON: ${e.message}"))
         }
 
-        // Check if already wrapped
-        val isWrapped = json.has("nodes") && json.optJSONObject("nodes") != null
-        val nodesJson = if (isWrapped) json.getJSONObject("nodes") else json
-
-        // Extract original values before replacing with placeholders to create defaults
-        val extractedDefaults = mutableMapOf<String, Any>()
-        fieldMappings.forEach { (fieldKey, mapping) ->
-            val (nodeId, inputKey) = mapping
-            val nodeJson = nodesJson.optJSONObject(nodeId)
-            if (nodeJson != null) {
-                val inputsJson = nodeJson.optJSONObject("inputs")
-                if (inputsJson != null && inputsJson.has(inputKey)) {
-                    val originalValue = inputsJson.get(inputKey)
-                    // Skip placeholder strings - they should be replaced with actual defaults by ViewModels
-                    if (originalValue is Number || (originalValue is String && fieldKey in listOf(
-                            "width", "height", "steps", "cfg", "sampler_name", "scheduler",
-                            "megapixels", "length", "frame_rate", "negative_text"
-                        ))) {
-                        if (!isPlaceholder(originalValue)) {
-                            extractedDefaults[fieldKey] = originalValue
-                        }
-                    }
-                }
-            }
-        }
-
-        // Apply field mappings - replace values with placeholders
-        fieldMappings.forEach { (fieldKey, mapping) ->
-            val (nodeId, inputKey) = mapping
-            val nodeJson = nodesJson.optJSONObject(nodeId)
-            if (nodeJson != null) {
-                val inputsJson = nodeJson.optJSONObject("inputs")
-                if (inputsJson != null && inputsJson.has(inputKey)) {
-                    val placeholderName = TemplateKeyRegistry.getPlaceholderForKey(fieldKey)
-                    inputsJson.put(inputKey, "{{$placeholderName}}")
-                }
-            }
-        }
-
-        // Build reverse map: placeholder name -> target node ID for all mapped fields
-        val placeholderToTargetNodeId = fieldMappings.entries.associate { (fieldKey, mapping) ->
-            TemplateKeyRegistry.getPlaceholderForKey(fieldKey) to mapping.first
-        }
-
-        // Remove stale and unmapped placeholders in a single pass:
-        // - Stale: node still holds {{placeholder}} for a MAPPED field but is no longer the
-        //   target node (left over when the user re-saves with a different node selected).
-        //   replaceCommonPlaceholders() does a global String.replace, so a stale placeholder
-        //   in an unrelated node (e.g. {{latent_upscale_model}} in UltralyticsDetectorProvider)
-        //   would receive the wrong value and cause a server 400 error.
-        // - Unmapped: node holds {{placeholder}} for an optional field that has no mapping at all.
-        val mappedFieldKeys = fieldMappings.keys
-        val allOptionalKeys = TemplateKeyRegistry.getOptionalKeysForType(existingWorkflow.type)
-        val unmappedOptionalKeys = allOptionalKeys - mappedFieldKeys
-        val placeholderRegex = Regex("\\{\\{(\\w+)\\}\\}")
-
-        for (nodeId in nodesJson.keys()) {
-            val node = nodesJson.optJSONObject(nodeId) ?: continue
-            val inputs = node.optJSONObject("inputs") ?: continue
-
-            for (inputKey in inputs.keys().asSequence().toList()) {
-                val value = inputs.optString(inputKey, "")
-                val placeholderMatch = placeholderRegex.find(value) ?: continue
-                val placeholderName = placeholderMatch.groupValues[1]
-
-                // Case 1: placeholder belongs to a mapped field but this is not the target node
-                val targetNodeId = placeholderToTargetNodeId[placeholderName]
-                if (targetNodeId != null && nodeId != targetNodeId) {
-                    inputs.put(inputKey, "")
-                    continue
-                }
-
-                // Case 2: placeholder belongs to an unmapped optional field
-                val fieldKey = TemplateKeyRegistry.getJsonKeyForPlaceholder(placeholderName)
-                if (placeholderName in unmappedOptionalKeys || fieldKey in unmappedOptionalKeys) {
-                    inputs.put(inputKey, "")
-                }
-            }
-        }
-
-        // Create defaults object from extracted values
-        // Field visibility is determined by placeholder detection, not by has* flags
-        val defaults = WorkflowDefaults(
-            width = (extractedDefaults["width"] as? Number)?.toInt(),
-            height = (extractedDefaults["height"] as? Number)?.toInt(),
-            steps = (extractedDefaults["steps"] as? Number)?.toInt(),
-            cfg = (extractedDefaults["cfg"] as? Number)?.toFloat(),
-            samplerName = extractedDefaults["sampler_name"] as? String,
-            scheduler = extractedDefaults["scheduler"] as? String,
-            negativePrompt = extractedDefaults["negative_text"] as? String,
-            megapixels = (extractedDefaults["megapixels"] as? Number)?.toFloat(),
-            length = (extractedDefaults["length"] as? Number)?.toInt(),
-            frameRate = (extractedDefaults["frame_rate"] as? Number)?.toInt()
+        val (finalJson, defaults) = buildMappedWorkflowJson(
+            json,
+            existingWorkflow.name,
+            existingWorkflow.description,
+            existingWorkflow.type,
+            fieldMappings
         )
-
-        // Create wrapped JSON with original metadata preserved
-        val finalJson = JSONObject().apply {
-            put("name", existingWorkflow.name)
-            put("description", existingWorkflow.description)
-            val defaultsJson = WorkflowDefaults.toJson(defaults)
-            if (defaultsJson.length() > 0) {
-                put("defaults", defaultsJson)
-            }
-            put("nodes", nodesJson)
-            // Include groups if present in original JSON
-            if (isWrapped && json.has("groups")) {
-                put("groups", json.getJSONArray("groups"))
-            }
-            // Include notes if present in original JSON
-            if (isWrapped && json.has("notes")) {
-                put("notes", json.getJSONArray("notes"))
-            }
-            // Include manual_placement if present in original JSON
-            if (isWrapped && json.has("manual_placement")) {
-                put("manual_placement", json.getBoolean("manual_placement"))
-            }
-            if (fieldMappings.isNotEmpty()) {
-                put("fieldMappings", JSONObject().apply {
-                    fieldMappings.forEach { (fieldKey, mapping) ->
-                        put(fieldKey, JSONObject().apply {
-                            put("nodeId", mapping.first)
-                            put("inputKey", mapping.second)
-                        })
-                    }
-                })
-            }
-        }
 
         // Get filename from preferences
         val prefs = applicationContext.getSharedPreferences(USER_WORKFLOWS_PREFS, Context.MODE_PRIVATE)
@@ -1002,115 +848,6 @@ object WorkflowManager {
         }
 
         return Result.failure(Exception("Failed to update workflow list"))
-    }
-
-    /**
-     * Add a user workflow
-     * Auto-detects workflow type from content and wraps raw ComfyUI workflows if needed
-     * @return Result with the created Workflow or error message
-     */
-    fun addUserWorkflow(
-        filename: String,
-        name: String,
-        description: String,
-        jsonContent: String
-    ): Result<Workflow> {
-        // Parse JSON to check format
-        val json = try {
-            JSONObject(jsonContent)
-        } catch (e: Exception) {
-            return Result.failure(Exception("Invalid JSON: ${e.message ?: ""}"))
-        }
-
-        // Check if already wrapped (has "nodes" object at top level)
-        val isWrapped = json.has("nodes") && json.optJSONObject("nodes") != null
-
-        // Auto-detect type from content
-        val type = detectWorkflowType(jsonContent)
-            ?: return Result.failure(Exception("Cannot determine workflow type"))
-
-        // Wrap if needed
-        val finalJson = if (isWrapped) {
-            jsonContent
-        } else {
-            // Wrap raw workflow: {"name": "...", "description": "...", "nodes": {...}}
-            JSONObject().apply {
-                put("name", name)
-                put("description", description)
-                put("nodes", json)
-            }.toString(2)
-        }
-
-        // Validate workflow - first try placeholder-based validation (for our wrapped format),
-        // then try key-based validation (for raw ComfyUI workflows)
-        val placeholderValidation = validateWorkflow(finalJson, type)
-        val keyValidation = if (placeholderValidation !is WorkflowValidationResult.Success) {
-            validateWorkflowKeys(finalJson, type)
-        } else {
-            placeholderValidation
-        }
-
-        // Use key validation result if placeholder validation failed
-        val validationResult = if (placeholderValidation is WorkflowValidationResult.Success) {
-            placeholderValidation
-        } else {
-            keyValidation
-        }
-
-        if (validationResult !is WorkflowValidationResult.Success) {
-            val errorMessage = when (validationResult) {
-                is WorkflowValidationResult.InvalidJson -> validationResult.message
-                is WorkflowValidationResult.MissingPlaceholders ->
-                    "Missing placeholders: ${validationResult.missing.joinToString(", ")}"
-                is WorkflowValidationResult.MissingKeys ->
-                    "Missing inputs: ${validationResult.missing.joinToString(", ")}"
-                else -> "Unknown error"
-            }
-            return Result.failure(Exception(errorMessage))
-        }
-
-        // Generate filename with correct prefix if not already prefixed
-        val prefixedFilename = if (parseWorkflowType(filename) != null) {
-            filename
-        } else {
-            // Add prefix based on detected type
-            val prefix = PREFIX_TO_TYPE.entries.find { it.value == type }?.key ?: "tti_"
-            prefix + filename.substringBeforeLast(".") + ".json"
-        }
-
-        // Save file
-        val dir = File(applicationContext.filesDir, USER_WORKFLOWS_DIR)
-        if (!dir.exists()) dir.mkdirs()
-
-        val file = File(dir, prefixedFilename)
-        try {
-            file.writeText(finalJson)
-        } catch (e: Exception) {
-            return Result.failure(Exception("Failed to save workflow: ${e.message ?: ""}"))
-        }
-
-        // Save metadata
-        val id = UuidUtils.generateRandomId()
-        val prefs = applicationContext.getSharedPreferences(USER_WORKFLOWS_PREFS, Context.MODE_PRIVATE)
-        val existingJson = prefs.getString(USER_WORKFLOWS_KEY, null)
-        val metadataArray = if (existingJson != null) JSONArray(existingJson) else JSONArray()
-
-        val newMetadata = JSONObject().apply {
-            put("id", id)
-            put("name", name)
-            put("description", description)
-            put("type", type.name)
-            put("filename", prefixedFilename)
-        }
-        metadataArray.put(newMetadata)
-
-        prefs.edit().putString(USER_WORKFLOWS_KEY, metadataArray.toString()).apply()
-
-        val workflow = Workflow(id, name, description, finalJson, type, isBuiltIn = false)
-        workflows.add(workflow)
-
-        _workflowsVersion.value++
-        return Result.success(workflow)
     }
 
     /**
@@ -1234,48 +971,6 @@ object WorkflowManager {
     }
 
     /**
-     * Check if a workflow can be deleted (not built-in)
-     */
-    fun canDeleteWorkflow(workflowId: String): Boolean {
-        return workflows.find { it.id == workflowId }?.isBuiltIn == false
-    }
-
-    /**
-     * Get list of text-to-image workflow names for dropdown
-     */
-    fun getTtiWorkflowNames(): List<String> {
-        return workflows.filter { it.type == WorkflowType.TTI }.map { it.name }
-    }
-
-    /**
-     * Get list of Image-to-image inpainting workflow names for dropdown
-     */
-    fun getItiInpaintingWorkflowNames(): List<String> {
-        return workflows.filter { it.type == WorkflowType.ITI_INPAINTING }.map { it.name }
-    }
-
-    /**
-     * Get list of Image-to-image editing workflow names for dropdown
-     */
-    fun getItiEditingWorkflowNames(): List<String> {
-        return workflows.filter { it.type == WorkflowType.ITI_EDITING }.map { it.name }
-    }
-
-    /**
-     * Get list of text-to-video workflow names for dropdown
-     */
-    fun getTtvWorkflowNames(): List<String> {
-        return workflows.filter { it.type == WorkflowType.TTV }.map { it.name }
-    }
-
-    /**
-     * Get list of image-to-video workflow names for dropdown
-     */
-    fun getItvWorkflowNames(): List<String> {
-        return workflows.filter { it.type == WorkflowType.ITV }.map { it.name }
-    }
-
-    /**
      * Get workflow by name
      */
     fun getWorkflowByName(name: String): Workflow? {
@@ -1287,13 +982,6 @@ object WorkflowManager {
      */
     fun getWorkflowById(id: String): Workflow? {
         return workflows.find { it.id == id }
-    }
-
-    /**
-     * Get workflow defaults by workflow name
-     */
-    fun getWorkflowDefaults(workflowName: String): WorkflowDefaults? {
-        return getWorkflowByName(workflowName)?.defaults
     }
 
     /**
@@ -1317,17 +1005,6 @@ object WorkflowManager {
     }
 
     /**
-     * Get all placeholders (template variables) used in a workflow by name.
-     *
-     * @param workflowName The workflow name to analyze
-     * @return Set of placeholder names found in the workflow, or empty set if workflow not found
-     */
-    fun getWorkflowPlaceholdersByName(workflowName: String): Set<String> {
-        val workflow = getWorkflowByName(workflowName) ?: return emptySet()
-        return extractPlaceholdersFromJson(workflow.jsonContent)
-    }
-
-    /**
      * Extract all placeholders from a workflow JSON string.
      */
     private fun extractPlaceholdersFromJson(jsonContent: String): Set<String> {
@@ -1335,140 +1012,6 @@ object WorkflowManager {
         return placeholderRegex.findAll(jsonContent)
             .map { it.groupValues[1] }
             .toSet()
-    }
-
-    /**
-     * Escape special characters in a string for safe JSON insertion
-     */
-    private fun escapeForJson(input: String): String {
-        return input
-            .replace("\\", "\\\\")
-            .replace("\"", "\\\"")
-            .replace("\n", "\\n")
-            .replace("\r", "\\r")
-            .replace("\t", "\\t")
-            .replace("\b", "\\b")
-            .replace("\u000C", "\\f")
-    }
-
-    /**
-     * Replace all common parameter placeholders in a workflow JSON.
-     *
-     * This is the SINGLE SOURCE OF TRUTH for common placeholder handling.
-     * ALL prepare*WorkflowById functions MUST call this to ensure consistent
-     * placeholder replacement across all workflow types.
-     *
-     * IMPORTANT: Any workflow can use any placeholder. Field visibility is
-     * controlled by WorkflowCapabilities, not by screen type. This function
-     * must handle ALL possible parameter placeholders uniformly.
-     *
-     * @param json The workflow JSON string
-     * @param seed Random seed for generation
-     * @param steps Number of sampling steps
-     * @param cfg CFG scale value
-     * @param samplerName Sampler algorithm name
-     * @param scheduler Scheduler algorithm name
-     * @param denoise Denoising strength (0.0-1.0)
-     * @param batchSize Number of images to generate
-     * @param width Image width in pixels
-     * @param height Image height in pixels
-     * @param megapixels Target megapixels for resolution
-     * @param length Video frame count
-     * @param frameRate Video FPS
-     * @param upscaleMethod Upscaling algorithm name
-     * @param scaleBy Upscale factor
-     * @param stopAtClipLayer CLIP skip value
-     * @return JSON with all matching placeholders replaced
-     */
-    private fun replaceCommonPlaceholders(
-        json: String,
-        seed: Long,
-        steps: Int? = null,
-        cfg: Float? = null,
-        samplerName: String? = null,
-        scheduler: String? = null,
-        denoise: Float? = null,
-        batchSize: Int? = null,
-        width: Int? = null,
-        height: Int? = null,
-        megapixels: Float? = null,
-        length: Int? = null,
-        frameRate: Int? = null,
-        upscaleMethod: String? = null,
-        scaleBy: Float? = null,
-        stopAtClipLayer: Int? = null
-    ): String {
-        var result = json
-        // Seed - always required, support both {{seed}} and {{noise_seed}} placeholders
-        result = result.replace("{{seed}}", seed.toString())
-        result = result.replace("{{noise_seed}}", seed.toString())
-        // Also handle legacy "seed": 0 and "noise_seed": 0 patterns
-        result = result.replace("\"seed\": 0", "\"seed\": $seed")
-        result = result.replace("\"noise_seed\": 0", "\"noise_seed\": $seed")
-        // Optional parameters - only replace if provided
-        steps?.let { result = result.replace("{{steps}}", it.toString()) }
-        cfg?.let { result = result.replace("{{cfg}}", it.toString()) }
-        samplerName?.let { result = result.replace("{{sampler_name}}", it) }
-        scheduler?.let { result = result.replace("{{scheduler}}", it) }
-        denoise?.let { result = result.replace("{{denoise}}", it.toString()) }
-        batchSize?.let { result = result.replace("{{batch_size}}", it.toString()) }
-        width?.let { result = result.replace("{{width}}", it.toString()) }
-        height?.let { result = result.replace("{{height}}", it.toString()) }
-        megapixels?.let { result = result.replace("{{megapixels}}", it.toString()) }
-        length?.let { result = result.replace("{{length}}", it.toString()) }
-        frameRate?.let { result = result.replace("{{frame_rate}}", it.toString()) }
-        upscaleMethod?.let { result = result.replace("{{upscale_method}}", it) }
-        scaleBy?.let { result = result.replace("{{scale_by}}", it.toString()) }
-        stopAtClipLayer?.let { result = result.replace("{{stop_at_clip_layer}}", it.toString()) }
-        return result
-    }
-
-    /**
-     * Apply node attribute edits to a workflow JSON.
-     * This modifies the input values in specific nodes based on user edits.
-     *
-     * @param workflowJson The workflow JSON string (with or without "nodes" wrapper)
-     * @param edits Map of nodeId -> (inputName -> value)
-     * @return Modified workflow JSON with edits applied
-     */
-    fun applyNodeAttributeEdits(
-        workflowJson: String,
-        edits: Map<String, Map<String, Any>>
-    ): String {
-        if (edits.isEmpty()) return workflowJson
-
-        return try {
-            val json = JSONObject(workflowJson)
-            val nodes = json.optJSONObject("nodes") ?: json
-
-            for ((nodeId, nodeEdits) in edits) {
-                val node = nodes.optJSONObject(nodeId) ?: continue
-                val inputs = node.optJSONObject("inputs") ?: continue
-
-                for ((inputName, value) in nodeEdits) {
-                    // Only update if the input exists and is not a connection
-                    if (inputs.has(inputName)) {
-                        val currentValue = inputs.opt(inputName)
-                        // Don't overwrite connections (JSONArray format)
-                        if (currentValue !is JSONArray) {
-                            when (value) {
-                                is String -> inputs.put(inputName, value)
-                                is Int -> inputs.put(inputName, value)
-                                is Long -> inputs.put(inputName, value.toInt())
-                                is Float -> inputs.put(inputName, value.toDouble())
-                                is Double -> inputs.put(inputName, value)
-                                is Boolean -> inputs.put(inputName, value)
-                                else -> inputs.put(inputName, value.toString())
-                            }
-                        }
-                    }
-                }
-            }
-
-            json.toString()
-        } catch (e: Exception) {
-            workflowJson
-        }
     }
 
     // Bypass handling - delegates to BypassNodeResolver
@@ -1575,6 +1118,29 @@ object WorkflowManager {
     }
 
     /**
+     * Debug-log the model selection shared by the prepare*WorkflowById functions.
+     */
+    private fun logModelSelection(
+        checkpoint: String,
+        unet: String,
+        lora: String?,
+        highnoiseUnet: String,
+        lownoiseUnet: String,
+        highnoiseLora: String,
+        lownoiseLora: String,
+        vae: String
+    ) {
+        if (checkpoint.isNotEmpty()) DebugLogger.d(TAG, "Checkpoint: ${Obfuscator.modelName(checkpoint)}")
+        if (unet.isNotEmpty()) DebugLogger.d(TAG, "UNET: ${Obfuscator.modelName(unet)}")
+        lora?.let { DebugLogger.d(TAG, "LoRA: ${Obfuscator.modelName(it)}") }
+        if (highnoiseUnet.isNotEmpty()) DebugLogger.d(TAG, "High-noise UNET: ${Obfuscator.modelName(highnoiseUnet)}")
+        if (lownoiseUnet.isNotEmpty()) DebugLogger.d(TAG, "Low-noise UNET: ${Obfuscator.modelName(lownoiseUnet)}")
+        if (highnoiseLora.isNotEmpty()) DebugLogger.d(TAG, "High-noise LoRA: ${Obfuscator.modelName(highnoiseLora)}")
+        if (lownoiseLora.isNotEmpty()) DebugLogger.d(TAG, "Low-noise LoRA: ${Obfuscator.modelName(lownoiseLora)}")
+        if (vae.isNotEmpty()) DebugLogger.d(TAG, "VAE: ${Obfuscator.modelName(vae)}")
+    }
+
+    /**
      * Prepare workflow JSON with actual parameter values (by workflow ID)
      */
     fun prepareWorkflowById(
@@ -1618,14 +1184,7 @@ object WorkflowManager {
         DebugLogger.d(TAG, "Prompt: ${Obfuscator.prompt(positivePrompt)}")
         DebugLogger.d(TAG, "Dimensions: ${width}x${height}, Steps: $steps, CFG: $cfg")
         DebugLogger.d(TAG, "Sampler: $samplerName, Scheduler: $scheduler")
-        if (checkpoint.isNotEmpty()) DebugLogger.d(TAG, "Checkpoint: ${Obfuscator.modelName(checkpoint)}")
-        if (unet.isNotEmpty()) DebugLogger.d(TAG, "UNET: ${Obfuscator.modelName(unet)}")
-        lora?.let { DebugLogger.d(TAG, "LoRA: ${Obfuscator.modelName(it)}") }
-        if (highnoiseUnet.isNotEmpty()) DebugLogger.d(TAG, "High-noise UNET: ${Obfuscator.modelName(highnoiseUnet)}")
-        if (lownoiseUnet.isNotEmpty()) DebugLogger.d(TAG, "Low-noise UNET: ${Obfuscator.modelName(lownoiseUnet)}")
-        if (highnoiseLora.isNotEmpty()) DebugLogger.d(TAG, "High-noise LoRA: ${Obfuscator.modelName(highnoiseLora)}")
-        if (lownoiseLora.isNotEmpty()) DebugLogger.d(TAG, "Low-noise LoRA: ${Obfuscator.modelName(lownoiseLora)}")
-        if (vae.isNotEmpty()) DebugLogger.d(TAG, "VAE: ${Obfuscator.modelName(vae)}")
+        logModelSelection(checkpoint, unet, lora, highnoiseUnet, lownoiseUnet, highnoiseLora, lownoiseLora, vae)
         clip?.let { DebugLogger.d(TAG, "CLIP: ${Obfuscator.modelName(it)}") }
         clip1?.let { DebugLogger.d(TAG, "CLIP1: ${Obfuscator.modelName(it)}") }
         clip2?.let { DebugLogger.d(TAG, "CLIP2: ${Obfuscator.modelName(it)}") }
@@ -1634,35 +1193,30 @@ object WorkflowManager {
 
         // Determine actual seed value - use provided seed if randomSeed is false, otherwise generate random
         val actualSeed = if (randomSeed) (0..999999999999).random() else (seed ?: 0)
-        val escapedPositivePrompt = escapeForJson(positivePrompt)
-        val escapedNegativePrompt = escapeForJson(negativePrompt)
 
-        var processedJson = workflow.jsonContent
-
-        // Type-specific placeholders: prompts and models
-        processedJson = processedJson.replace("{{positive_prompt}}", escapedPositivePrompt)
-        processedJson = processedJson.replace("{{negative_prompt}}", escapedNegativePrompt)
-        // Single-model placeholders
-        processedJson = processedJson.replace("{{ckpt_name}}", escapeForJson(checkpoint))
-        processedJson = processedJson.replace("{{unet_name}}", escapeForJson(unet))
-        lora?.let { processedJson = processedJson.replace("{{lora_name}}", escapeForJson(it)) }
-        // Dual-model placeholders
-        processedJson = processedJson.replace("{{highnoise_unet_name}}", escapeForJson(highnoiseUnet))
-        processedJson = processedJson.replace("{{lownoise_unet_name}}", escapeForJson(lownoiseUnet))
-        processedJson = processedJson.replace("{{highnoise_lora_name}}", escapeForJson(highnoiseLora))
-        processedJson = processedJson.replace("{{lownoise_lora_name}}", escapeForJson(lownoiseLora))
-        // Common model placeholders
-        processedJson = processedJson.replace("{{vae_name}}", escapeForJson(vae))
-        clip?.let { processedJson = processedJson.replace("{{clip_name}}", escapeForJson(it)) }
-        clip1?.let { processedJson = processedJson.replace("{{clip_name1}}", escapeForJson(it)) }
-        clip2?.let { processedJson = processedJson.replace("{{clip_name2}}", escapeForJson(it)) }
-        clip3?.let { processedJson = processedJson.replace("{{clip_name3}}", escapeForJson(it)) }
-        clip4?.let { processedJson = processedJson.replace("{{clip_name4}}", escapeForJson(it)) }
-        textEncoder?.let { processedJson = processedJson.replace("{{text_encoder_name}}", escapeForJson(it)) }
-        latentUpscaleModel?.let { processedJson = processedJson.replace("{{latent_upscale_model}}", escapeForJson(it)) }
+        var processedJson = WorkflowPlaceholders.replacePromptAndModelPlaceholders(
+            json = workflow.jsonContent,
+            positivePrompt = positivePrompt,
+            negativePrompt = negativePrompt,
+            checkpoint = checkpoint,
+            unet = unet,
+            lora = lora,
+            highnoiseUnet = highnoiseUnet,
+            lownoiseUnet = lownoiseUnet,
+            highnoiseLora = highnoiseLora,
+            lownoiseLora = lownoiseLora,
+            vae = vae,
+            clip = clip,
+            clip1 = clip1,
+            clip2 = clip2,
+            clip3 = clip3,
+            clip4 = clip4,
+            textEncoder = textEncoder,
+            latentUpscaleModel = latentUpscaleModel
+        )
 
         // Common parameter placeholders (unified handling)
-        processedJson = replaceCommonPlaceholders(
+        processedJson = WorkflowPlaceholders.replaceCommonPlaceholders(
             json = processedJson,
             seed = actualSeed,
             steps = steps,
@@ -1720,52 +1274,38 @@ object WorkflowManager {
         DebugLogger.d(TAG, "Prompt: ${Obfuscator.prompt(positivePrompt)}")
         DebugLogger.d(TAG, "Megapixels: $megapixels, Steps: $steps, CFG: $cfg")
         DebugLogger.d(TAG, "Sampler: $samplerName, Scheduler: $scheduler")
-        if (checkpoint.isNotEmpty()) DebugLogger.d(TAG, "Checkpoint: ${Obfuscator.modelName(checkpoint)}")
-        if (unet.isNotEmpty()) DebugLogger.d(TAG, "UNET: ${Obfuscator.modelName(unet)}")
-        lora?.let { DebugLogger.d(TAG, "LoRA: ${Obfuscator.modelName(it)}") }
-        if (highnoiseUnet.isNotEmpty()) DebugLogger.d(TAG, "High-noise UNET: ${Obfuscator.modelName(highnoiseUnet)}")
-        if (lownoiseUnet.isNotEmpty()) DebugLogger.d(TAG, "Low-noise UNET: ${Obfuscator.modelName(lownoiseUnet)}")
-        if (highnoiseLora.isNotEmpty()) DebugLogger.d(TAG, "High-noise LoRA: ${Obfuscator.modelName(highnoiseLora)}")
-        if (lownoiseLora.isNotEmpty()) DebugLogger.d(TAG, "Low-noise LoRA: ${Obfuscator.modelName(lownoiseLora)}")
-        if (vae.isNotEmpty()) DebugLogger.d(TAG, "VAE: ${Obfuscator.modelName(vae)}")
+        logModelSelection(checkpoint, unet, lora, highnoiseUnet, lownoiseUnet, highnoiseLora, lownoiseLora, vae)
         if (clip.isNotEmpty()) DebugLogger.d(TAG, "CLIP: ${Obfuscator.modelName(clip)}")
         DebugLogger.d(TAG, "Source image: ${Obfuscator.filename(imageFilename)}")
 
         val randomSeed = (0..999999999999).random()
-        val escapedPositivePrompt = escapeForJson(positivePrompt)
-        val escapedNegativePrompt = escapeForJson(negativePrompt)
 
-        var processedJson = workflow.jsonContent
-
-        // Type-specific placeholders: prompts and models
-        processedJson = processedJson.replace("{{positive_prompt}}", escapedPositivePrompt)
-        processedJson = processedJson.replace("{{negative_prompt}}", escapedNegativePrompt)
-        // Single-model placeholders
-        processedJson = processedJson.replace("{{ckpt_name}}", escapeForJson(checkpoint))
-        processedJson = processedJson.replace("{{unet_name}}", escapeForJson(unet))
-        lora?.let { processedJson = processedJson.replace("{{lora_name}}", escapeForJson(it)) }
-        // Dual-model placeholders
-        processedJson = processedJson.replace("{{highnoise_unet_name}}", escapeForJson(highnoiseUnet))
-        processedJson = processedJson.replace("{{lownoise_unet_name}}", escapeForJson(lownoiseUnet))
-        processedJson = processedJson.replace("{{highnoise_lora_name}}", escapeForJson(highnoiseLora))
-        processedJson = processedJson.replace("{{lownoise_lora_name}}", escapeForJson(lownoiseLora))
-        // Common model placeholders
-        processedJson = processedJson.replace("{{vae_name}}", escapeForJson(vae))
-        processedJson = processedJson.replace("{{clip_name}}", escapeForJson(clip))
-        clip1?.let { processedJson = processedJson.replace("{{clip_name1}}", escapeForJson(it)) }
-        clip2?.let { processedJson = processedJson.replace("{{clip_name2}}", escapeForJson(it)) }
-        clip3?.let { processedJson = processedJson.replace("{{clip_name3}}", escapeForJson(it)) }
-        clip4?.let { processedJson = processedJson.replace("{{clip_name4}}", escapeForJson(it)) }
-        textEncoder?.let { processedJson = processedJson.replace("{{text_encoder_name}}", escapeForJson(it)) }
-        latentUpscaleModel?.let { processedJson = processedJson.replace("{{latent_upscale_model}}", escapeForJson(it)) }
+        var processedJson = WorkflowPlaceholders.replacePromptAndModelPlaceholders(
+            json = workflow.jsonContent,
+            positivePrompt = positivePrompt,
+            negativePrompt = negativePrompt,
+            checkpoint = checkpoint,
+            unet = unet,
+            lora = lora,
+            highnoiseUnet = highnoiseUnet,
+            lownoiseUnet = lownoiseUnet,
+            highnoiseLora = highnoiseLora,
+            lownoiseLora = lownoiseLora,
+            vae = vae,
+            clip = clip,
+            clip1 = clip1,
+            clip2 = clip2,
+            clip3 = clip3,
+            clip4 = clip4,
+            textEncoder = textEncoder,
+            latentUpscaleModel = latentUpscaleModel
+        )
 
         // Type-specific: source image placeholder (both template and literal formats)
-        val escapedImageFilename = escapeForJson(imageFilename)
-        processedJson = processedJson.replace("{{image_filename}}", "$escapedImageFilename [input]")
-        processedJson = processedJson.replace("uploaded_image.png [input]", "$escapedImageFilename [input]")
+        processedJson = WorkflowPlaceholders.replaceSourceImagePlaceholders(processedJson, imageFilename)
 
         // Common parameter placeholders (unified handling)
-        processedJson = replaceCommonPlaceholders(
+        processedJson = WorkflowPlaceholders.replaceCommonPlaceholders(
             json = processedJson,
             seed = randomSeed,
             steps = steps,
@@ -1828,61 +1368,51 @@ object WorkflowManager {
         referenceImage2Filename?.let { DebugLogger.d(TAG, "Reference2: ${Obfuscator.filename(it)}") }
 
         val randomSeed = (0..999999999999).random()
-        val escapedPositivePrompt = escapeForJson(positivePrompt)
-        val escapedNegativePrompt = escapeForJson(negativePrompt)
-
-        var processedJson = workflow.jsonContent
 
         // Type-specific placeholders: prompts and models
-        processedJson = processedJson.replace("{{positive_prompt}}", escapedPositivePrompt)
-        processedJson = processedJson.replace("{{negative_prompt}}", escapedNegativePrompt)
+        var processedJson = WorkflowPlaceholders.replacePromptPlaceholders(workflow.jsonContent, positivePrompt, negativePrompt)
         // Checkpoint (for checkpoint-based workflows like CheckpointLoaderSimple)
         if (checkpoint.isNotEmpty()) {
-            processedJson = processedJson.replace("{{ckpt_name}}", escapeForJson(checkpoint))
+            processedJson = processedJson.replace("{{ckpt_name}}", WorkflowPlaceholders.escapeForJson(checkpoint))
         }
-        processedJson = processedJson.replace("{{unet_name}}", escapeForJson(unet))
-        processedJson = processedJson.replace("{{lora_name}}", escapeForJson(lora))
-        processedJson = processedJson.replace("{{vae_name}}", escapeForJson(vae))
-        processedJson = processedJson.replace("{{clip_name}}", escapeForJson(clip))
-        clip1?.let { processedJson = processedJson.replace("{{clip_name1}}", escapeForJson(it)) }
-        clip2?.let { processedJson = processedJson.replace("{{clip_name2}}", escapeForJson(it)) }
-        clip3?.let { processedJson = processedJson.replace("{{clip_name3}}", escapeForJson(it)) }
-        clip4?.let { processedJson = processedJson.replace("{{clip_name4}}", escapeForJson(it)) }
-        textEncoder?.let { processedJson = processedJson.replace("{{text_encoder_name}}", escapeForJson(it)) }
-        latentUpscaleModel?.let { processedJson = processedJson.replace("{{latent_upscale_model}}", escapeForJson(it)) }
+        processedJson = processedJson.replace("{{unet_name}}", WorkflowPlaceholders.escapeForJson(unet))
+        processedJson = processedJson.replace("{{lora_name}}", WorkflowPlaceholders.escapeForJson(lora))
+        processedJson = processedJson.replace("{{vae_name}}", WorkflowPlaceholders.escapeForJson(vae))
+        processedJson = processedJson.replace("{{clip_name}}", WorkflowPlaceholders.escapeForJson(clip))
+        processedJson = WorkflowPlaceholders.replaceExtraModelPlaceholders(
+            processedJson, clip1, clip2, clip3, clip4, textEncoder, latentUpscaleModel
+        )
         // Dual-model patterns (for video-style workflows)
         if (highnoiseUnet.isNotEmpty()) {
-            processedJson = processedJson.replace("{{highnoise_unet_name}}", escapeForJson(highnoiseUnet))
+            processedJson = processedJson.replace("{{highnoise_unet_name}}", WorkflowPlaceholders.escapeForJson(highnoiseUnet))
         }
         if (lownoiseUnet.isNotEmpty()) {
-            processedJson = processedJson.replace("{{lownoise_unet_name}}", escapeForJson(lownoiseUnet))
+            processedJson = processedJson.replace("{{lownoise_unet_name}}", WorkflowPlaceholders.escapeForJson(lownoiseUnet))
         }
         if (highnoiseLora.isNotEmpty()) {
-            processedJson = processedJson.replace("{{highnoise_lora_name}}", escapeForJson(highnoiseLora))
+            processedJson = processedJson.replace("{{highnoise_lora_name}}", WorkflowPlaceholders.escapeForJson(highnoiseLora))
         }
         if (lownoiseLora.isNotEmpty()) {
-            processedJson = processedJson.replace("{{lownoise_lora_name}}", escapeForJson(lownoiseLora))
+            processedJson = processedJson.replace("{{lownoise_lora_name}}", WorkflowPlaceholders.escapeForJson(lownoiseLora))
         }
 
         // Type-specific: source image placeholder (both template and literal formats)
-        val escapedSourceFilename = escapeForJson(sourceImageFilename)
-        processedJson = processedJson.replace("{{image_filename}}", "$escapedSourceFilename [input]")
-        processedJson = processedJson.replace("uploaded_image.png [input]", "$escapedSourceFilename [input]")
+        processedJson = WorkflowPlaceholders.replaceSourceImagePlaceholders(processedJson, sourceImageFilename)
 
         // Type-specific: reference images (both placeholder and magic filename formats)
         if (referenceImage1Filename != null) {
-            val escaped1 = "${escapeForJson(referenceImage1Filename)} [input]"
+            val escaped1 = "${WorkflowPlaceholders.escapeForJson(referenceImage1Filename)} [input]"
             processedJson = processedJson.replace("{{reference_image_1}}", escaped1)
             processedJson = processedJson.replace("reference_image_1.png [input]", escaped1)
         }
         if (referenceImage2Filename != null) {
-            val escaped2 = "${escapeForJson(referenceImage2Filename)} [input]"
+            val escaped2 = "${WorkflowPlaceholders.escapeForJson(referenceImage2Filename)} [input]"
             processedJson = processedJson.replace("{{reference_image_2}}", escaped2)
             processedJson = processedJson.replace("reference_image_2.png [input]", escaped2)
         }
 
         // Common parameter placeholders (unified handling)
-        processedJson = replaceCommonPlaceholders(
+        processedJson = WorkflowPlaceholders.replaceCommonPlaceholders(
             json = processedJson,
             seed = randomSeed,
             steps = steps,
@@ -1898,70 +1428,15 @@ object WorkflowManager {
             val json = JSONObject(processedJson)
             val nodes = json.optJSONObject("nodes") ?: return processedJson
 
-            // Find and remove reference image nodes that weren't provided
-            // Also remove connections to those nodes from other nodes
-            val nodesToRemove = mutableListOf<String>()
-            val nodeIdToImageInput = mutableMapOf<String, String>() // nodeId -> "image2" or "image3"
+            // Remove reference image nodes that weren't provided, and connections to them
+            WorkflowPlaceholders.removeUnprovidedReferenceImageNodes(
+                nodes,
+                hasReference1 = referenceImage1Filename != null,
+                hasReference2 = referenceImage2Filename != null
+            )
 
-            // Scan for LoadImage nodes with reference image placeholders
-            val nodeIds = nodes.keys()
-            while (nodeIds.hasNext()) {
-                val nodeId = nodeIds.next()
-                val node = nodes.optJSONObject(nodeId) ?: continue
-                val inputs = node.optJSONObject("inputs") ?: continue
-                val classType = node.optString("class_type")
-
-                if (classType == "LoadImage") {
-                    val imageName = inputs.optString("image", "")
-                    // Check for both placeholder and magic filename patterns
-                    val isRef1 = imageName == "{{reference_image_1}}" || imageName == "reference_image_1.png [input]"
-                    val isRef2 = imageName == "{{reference_image_2}}" || imageName == "reference_image_2.png [input]"
-                    if (isRef1 && referenceImage1Filename == null) {
-                        nodesToRemove.add(nodeId)
-                        nodeIdToImageInput[nodeId] = "image2"
-                    } else if (isRef2 && referenceImage2Filename == null) {
-                        nodesToRemove.add(nodeId)
-                        nodeIdToImageInput[nodeId] = "image3"
-                    }
-                }
-            }
-
-            // Remove the nodes
-            for (nodeId in nodesToRemove) {
-                nodes.remove(nodeId)
-            }
-
-            // Remove connections to removed nodes from all other nodes
-            val allNodeIds = nodes.keys()
-            while (allNodeIds.hasNext()) {
-                val nodeId = allNodeIds.next()
-                val node = nodes.optJSONObject(nodeId) ?: continue
-                val inputs = node.optJSONObject("inputs") ?: continue
-
-                // Check each input for connections to removed nodes
-                val inputsToRemove = mutableListOf<String>()
-                val inputKeys = inputs.keys()
-                while (inputKeys.hasNext()) {
-                    val inputKey = inputKeys.next()
-                    val inputValue = inputs.opt(inputKey)
-
-                    // Connection format is [nodeId, outputIndex] as JSONArray
-                    if (inputValue is JSONArray && inputValue.length() == 2) {
-                        val connectedNodeId = inputValue.optString(0)
-                        if (connectedNodeId in nodesToRemove) {
-                            inputsToRemove.add(inputKey)
-                        }
-                    }
-                }
-
-                // Remove the connections
-                for (inputKey in inputsToRemove) {
-                    inputs.remove(inputKey)
-                }
-            }
-
-            // Apply node attribute edits from the Workflow Editor
-            return applyNodeAttributeEdits(json.toString(), workflow.id)
+            // Apply node attribute edits from the Workflow Editor, then drop bypassed nodes
+            return applyBypassedNodes(applyNodeAttributeEdits(json.toString(), workflow.id))
         } catch (e: Exception) {
             // If JSON parsing fails, return the string-processed version with edits applied
             return applyBypassedNodes(applyNodeAttributeEdits(processedJson, workflow.id))
@@ -2008,46 +1483,34 @@ object WorkflowManager {
         DebugLogger.i(TAG, "Preparing TTV workflow: ${workflow.name} (id: $workflowId)")
         DebugLogger.d(TAG, "Prompt: ${Obfuscator.prompt(positivePrompt)}")
         DebugLogger.d(TAG, "Dimensions: ${width}x${height}, Length: $length frames, FPS: $fps")
-        if (checkpoint.isNotEmpty()) DebugLogger.d(TAG, "Checkpoint: ${Obfuscator.modelName(checkpoint)}")
-        if (unet.isNotEmpty()) DebugLogger.d(TAG, "UNET: ${Obfuscator.modelName(unet)}")
-        lora?.let { DebugLogger.d(TAG, "LoRA: ${Obfuscator.modelName(it)}") }
-        if (highnoiseUnet.isNotEmpty()) DebugLogger.d(TAG, "High-noise UNET: ${Obfuscator.modelName(highnoiseUnet)}")
-        if (lownoiseUnet.isNotEmpty()) DebugLogger.d(TAG, "Low-noise UNET: ${Obfuscator.modelName(lownoiseUnet)}")
-        if (highnoiseLora.isNotEmpty()) DebugLogger.d(TAG, "High-noise LoRA: ${Obfuscator.modelName(highnoiseLora)}")
-        if (lownoiseLora.isNotEmpty()) DebugLogger.d(TAG, "Low-noise LoRA: ${Obfuscator.modelName(lownoiseLora)}")
-        if (vae.isNotEmpty()) DebugLogger.d(TAG, "VAE: ${Obfuscator.modelName(vae)}")
+        logModelSelection(checkpoint, unet, lora, highnoiseUnet, lownoiseUnet, highnoiseLora, lownoiseLora, vae)
         if (clip.isNotEmpty()) DebugLogger.d(TAG, "CLIP: ${Obfuscator.modelName(clip)}")
 
         val randomSeed = (0..999999999999).random()
-        val escapedPositivePrompt = escapeForJson(positivePrompt)
-        val escapedNegativePrompt = escapeForJson(negativePrompt)
 
-        var processedJson = workflow.jsonContent
-
-        // Type-specific placeholders: prompts and models
-        processedJson = processedJson.replace("{{positive_prompt}}", escapedPositivePrompt)
-        processedJson = processedJson.replace("{{negative_prompt}}", escapedNegativePrompt)
-        // Single-model placeholders
-        processedJson = processedJson.replace("{{ckpt_name}}", escapeForJson(checkpoint))
-        processedJson = processedJson.replace("{{unet_name}}", escapeForJson(unet))
-        lora?.let { processedJson = processedJson.replace("{{lora_name}}", escapeForJson(it)) }
-        // Dual-model placeholders
-        processedJson = processedJson.replace("{{highnoise_unet_name}}", escapeForJson(highnoiseUnet))
-        processedJson = processedJson.replace("{{lownoise_unet_name}}", escapeForJson(lownoiseUnet))
-        processedJson = processedJson.replace("{{highnoise_lora_name}}", escapeForJson(highnoiseLora))
-        processedJson = processedJson.replace("{{lownoise_lora_name}}", escapeForJson(lownoiseLora))
-        // Common model placeholders
-        processedJson = processedJson.replace("{{vae_name}}", escapeForJson(vae))
-        processedJson = processedJson.replace("{{clip_name}}", escapeForJson(clip))
-        clip1?.let { processedJson = processedJson.replace("{{clip_name1}}", escapeForJson(it)) }
-        clip2?.let { processedJson = processedJson.replace("{{clip_name2}}", escapeForJson(it)) }
-        clip3?.let { processedJson = processedJson.replace("{{clip_name3}}", escapeForJson(it)) }
-        clip4?.let { processedJson = processedJson.replace("{{clip_name4}}", escapeForJson(it)) }
-        textEncoder?.let { processedJson = processedJson.replace("{{text_encoder_name}}", escapeForJson(it)) }
-        latentUpscaleModel?.let { processedJson = processedJson.replace("{{latent_upscale_model}}", escapeForJson(it)) }
+        var processedJson = WorkflowPlaceholders.replacePromptAndModelPlaceholders(
+            json = workflow.jsonContent,
+            positivePrompt = positivePrompt,
+            negativePrompt = negativePrompt,
+            checkpoint = checkpoint,
+            unet = unet,
+            lora = lora,
+            highnoiseUnet = highnoiseUnet,
+            lownoiseUnet = lownoiseUnet,
+            highnoiseLora = highnoiseLora,
+            lownoiseLora = lownoiseLora,
+            vae = vae,
+            clip = clip,
+            clip1 = clip1,
+            clip2 = clip2,
+            clip3 = clip3,
+            clip4 = clip4,
+            textEncoder = textEncoder,
+            latentUpscaleModel = latentUpscaleModel
+        )
 
         // Common parameter placeholders (unified handling)
-        processedJson = replaceCommonPlaceholders(
+        processedJson = WorkflowPlaceholders.replaceCommonPlaceholders(
             json = processedJson,
             seed = randomSeed,
             steps = steps,
@@ -2107,50 +1570,38 @@ object WorkflowManager {
         DebugLogger.i(TAG, "Preparing ITV workflow: ${workflow.name} (id: $workflowId)")
         DebugLogger.d(TAG, "Prompt: ${Obfuscator.prompt(positivePrompt)}")
         DebugLogger.d(TAG, "Dimensions: ${width}x${height}, Length: $length frames, FPS: $fps")
-        if (checkpoint.isNotEmpty()) DebugLogger.d(TAG, "Checkpoint: ${Obfuscator.modelName(checkpoint)}")
-        if (unet.isNotEmpty()) DebugLogger.d(TAG, "UNET: ${Obfuscator.modelName(unet)}")
-        lora?.let { DebugLogger.d(TAG, "LoRA: ${Obfuscator.modelName(it)}") }
-        if (highnoiseUnet.isNotEmpty()) DebugLogger.d(TAG, "High-noise UNET: ${Obfuscator.modelName(highnoiseUnet)}")
-        if (lownoiseUnet.isNotEmpty()) DebugLogger.d(TAG, "Low-noise UNET: ${Obfuscator.modelName(lownoiseUnet)}")
-        if (highnoiseLora.isNotEmpty()) DebugLogger.d(TAG, "High-noise LoRA: ${Obfuscator.modelName(highnoiseLora)}")
-        if (lownoiseLora.isNotEmpty()) DebugLogger.d(TAG, "Low-noise LoRA: ${Obfuscator.modelName(lownoiseLora)}")
-        if (vae.isNotEmpty()) DebugLogger.d(TAG, "VAE: ${Obfuscator.modelName(vae)}")
+        logModelSelection(checkpoint, unet, lora, highnoiseUnet, lownoiseUnet, highnoiseLora, lownoiseLora, vae)
         if (clip.isNotEmpty()) DebugLogger.d(TAG, "CLIP: ${Obfuscator.modelName(clip)}")
         DebugLogger.d(TAG, "Source image: ${Obfuscator.filename(imageFilename)}")
 
         val randomSeed = (0..999999999999).random()
-        val escapedPositivePrompt = escapeForJson(positivePrompt)
-        val escapedNegativePrompt = escapeForJson(negativePrompt)
 
-        var processedJson = workflow.jsonContent
-
-        // Type-specific placeholders: prompts and models
-        processedJson = processedJson.replace("{{positive_prompt}}", escapedPositivePrompt)
-        processedJson = processedJson.replace("{{negative_prompt}}", escapedNegativePrompt)
-        // Single-model placeholders
-        processedJson = processedJson.replace("{{ckpt_name}}", escapeForJson(checkpoint))
-        processedJson = processedJson.replace("{{unet_name}}", escapeForJson(unet))
-        lora?.let { processedJson = processedJson.replace("{{lora_name}}", escapeForJson(it)) }
-        // Dual-model placeholders
-        processedJson = processedJson.replace("{{highnoise_unet_name}}", escapeForJson(highnoiseUnet))
-        processedJson = processedJson.replace("{{lownoise_unet_name}}", escapeForJson(lownoiseUnet))
-        processedJson = processedJson.replace("{{highnoise_lora_name}}", escapeForJson(highnoiseLora))
-        processedJson = processedJson.replace("{{lownoise_lora_name}}", escapeForJson(lownoiseLora))
-        // Common model placeholders
-        processedJson = processedJson.replace("{{vae_name}}", escapeForJson(vae))
-        processedJson = processedJson.replace("{{clip_name}}", escapeForJson(clip))
-        clip1?.let { processedJson = processedJson.replace("{{clip_name1}}", escapeForJson(it)) }
-        clip2?.let { processedJson = processedJson.replace("{{clip_name2}}", escapeForJson(it)) }
-        clip3?.let { processedJson = processedJson.replace("{{clip_name3}}", escapeForJson(it)) }
-        clip4?.let { processedJson = processedJson.replace("{{clip_name4}}", escapeForJson(it)) }
-        textEncoder?.let { processedJson = processedJson.replace("{{text_encoder_name}}", escapeForJson(it)) }
-        latentUpscaleModel?.let { processedJson = processedJson.replace("{{latent_upscale_model}}", escapeForJson(it)) }
+        var processedJson = WorkflowPlaceholders.replacePromptAndModelPlaceholders(
+            json = workflow.jsonContent,
+            positivePrompt = positivePrompt,
+            negativePrompt = negativePrompt,
+            checkpoint = checkpoint,
+            unet = unet,
+            lora = lora,
+            highnoiseUnet = highnoiseUnet,
+            lownoiseUnet = lownoiseUnet,
+            highnoiseLora = highnoiseLora,
+            lownoiseLora = lownoiseLora,
+            vae = vae,
+            clip = clip,
+            clip1 = clip1,
+            clip2 = clip2,
+            clip3 = clip3,
+            clip4 = clip4,
+            textEncoder = textEncoder,
+            latentUpscaleModel = latentUpscaleModel
+        )
 
         // Type-specific: source image placeholder
-        processedJson = processedJson.replace("{{image_filename}}", escapeForJson(imageFilename))
+        processedJson = processedJson.replace("{{image_filename}}", WorkflowPlaceholders.escapeForJson(imageFilename))
 
         // Common parameter placeholders (unified handling)
-        processedJson = replaceCommonPlaceholders(
+        processedJson = WorkflowPlaceholders.replaceCommonPlaceholders(
             json = processedJson,
             seed = randomSeed,
             steps = steps,

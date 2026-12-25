@@ -250,21 +250,6 @@ object JobRegistry {
     }
 
     /**
-     * Remove a job from tracking.
-     *
-     * @param promptId The prompt ID to remove
-     */
-    @Synchronized
-    fun removeJob(promptId: String) {
-        val currentState = _queueState.value
-        if (currentState.ownJobs.containsKey(promptId)) {
-            DebugLogger.d(TAG, "Removing job: ${Obfuscator.promptId(promptId)}")
-            val newJobs = currentState.ownJobs - promptId
-            _queueState.value = currentState.copy(ownJobs = newJobs)
-        }
-    }
-
-    /**
      * Update queue size from WebSocket status message.
      * The status message contains exec_info with the queue remaining count.
      *

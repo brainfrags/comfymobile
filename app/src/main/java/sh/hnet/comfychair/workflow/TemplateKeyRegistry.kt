@@ -138,20 +138,6 @@ object TemplateKeyRegistry {
     )
 
     /**
-     * All keys per workflow type (required + optional) - for backwards compatibility.
-     */
-    private val ALL_KEYS_BY_TYPE: Map<WorkflowType, Set<String>> = WorkflowType.entries.associateWith { type ->
-        (REQUIRED_KEYS_BY_TYPE[type] ?: emptySet()) + (OPTIONAL_KEYS_BY_TYPE[type] ?: emptySet())
-    }
-
-    /**
-     * Get the set of STRICTLY required keys for simple key validation (excludes graph-traced keys).
-     */
-    fun getDirectKeysForType(type: WorkflowType): Set<String> {
-        return (REQUIRED_KEYS_BY_TYPE[type] ?: emptySet()) - GRAPH_TRACED_KEYS
-    }
-
-    /**
      * Get the set of STRICTLY required input keys for a workflow type.
      */
     fun getRequiredKeysForType(type: WorkflowType): Set<String> {
@@ -163,20 +149,6 @@ object TemplateKeyRegistry {
      */
     fun getOptionalKeysForType(type: WorkflowType): Set<String> {
         return OPTIONAL_KEYS_BY_TYPE[type] ?: emptySet()
-    }
-
-    /**
-     * Get all keys (required + optional) for a workflow type.
-     */
-    fun getAllKeysForType(type: WorkflowType): Set<String> {
-        return ALL_KEYS_BY_TYPE[type] ?: emptySet()
-    }
-
-    /**
-     * Get the set of all input keys for a workflow type (backwards compatibility alias).
-     */
-    fun getKeysForType(type: WorkflowType): Set<String> {
-        return getAllKeysForType(type)
     }
 
     /**
@@ -193,20 +165,6 @@ object TemplateKeyRegistry {
      */
     fun isTemplateKey(key: String): Boolean {
         return key in ALL_TEMPLATE_KEYS
-    }
-
-    /**
-     * Check if an input key is known for a specific workflow type (required or optional)
-     */
-    fun isTemplateKeyForType(key: String, type: WorkflowType): Boolean {
-        return key in (ALL_KEYS_BY_TYPE[type] ?: emptySet())
-    }
-
-    /**
-     * Check if an input key is STRICTLY required for a specific workflow type.
-     */
-    fun isRequiredKeyForType(key: String, type: WorkflowType): Boolean {
-        return key in (REQUIRED_KEYS_BY_TYPE[type] ?: emptySet())
     }
 
     /**
@@ -252,15 +210,6 @@ object TemplateKeyRegistry {
         }
 
         return baseKeys
-    }
-
-    /**
-     * Analyze workflow JSON and determine all keys (required + optional) based on workflow structure.
-     * This handles Flux-style workflows with DualCLIPLoader and BasicGuider.
-     */
-    fun getRequiredKeysForWorkflow(workflowType: WorkflowType, workflowJson: JSONObject): Set<String> {
-        return getStrictlyRequiredKeysForWorkflow(workflowType, workflowJson) +
-               getOptionalKeysForWorkflow(workflowType, workflowJson)
     }
 
     /**
@@ -321,13 +270,5 @@ object TemplateKeyRegistry {
             // For all other fields, accept any node with the correct JSON input key
             else -> true
         }
-    }
-
-    /**
-     * Combined check: does this (inputKey, inputValue) pair match the fieldKey?
-     */
-    fun isFieldMatch(fieldKey: String, inputKey: String, inputValue: Any?): Boolean {
-        return doesInputKeyMatchField(fieldKey, inputKey) &&
-               doesValueMatchPlaceholder(fieldKey, inputValue)
     }
 }

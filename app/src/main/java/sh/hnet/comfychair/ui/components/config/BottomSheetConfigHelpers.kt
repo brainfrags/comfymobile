@@ -11,11 +11,34 @@ import sh.hnet.comfychair.model.SamplerOptions
  */
 
 // No-op callbacks for when a callback is not provided
-private val noOpString: (String) -> Unit = {}
-private val noOpUnit: () -> Unit = {}
-private val noOpInt: (Int) -> Unit = {}
-private val noOpIntString: (Int, String) -> Unit = { _, _ -> }
-private val noOpIntFloat: (Int, Float) -> Unit = { _, _ -> }
+internal val noOpString: (String) -> Unit = {}
+internal val noOpUnit: () -> Unit = {}
+internal val noOpInt: (Int) -> Unit = {}
+internal val noOpIntString: (Int, String) -> Unit = { _, _ -> }
+internal val noOpIntFloat: (Int, Float) -> Unit = { _, _ -> }
+
+/**
+ * A model dropdown that is only shown when the workflow has the matching placeholder
+ * ([isVisible]); null otherwise.
+ */
+internal fun modelFieldIf(
+    isVisible: Boolean,
+    label: Int,
+    selectedValue: String,
+    options: List<String>,
+    filteredOptions: List<String>?,
+    onValueChange: ((String) -> Unit)?
+): ModelField? {
+    if (!isVisible) return null
+    return ModelField(
+        label = label,
+        selectedValue = selectedValue,
+        options = options,
+        filteredOptions = filteredOptions,
+        onValueChange = onValueChange ?: noOpString,
+        isVisible = true
+    )
+}
 
 /**
  * Build the common ModelConfig from CommonGenerationState.
@@ -29,95 +52,95 @@ internal fun buildCommonModelConfig(
 ): ModelConfig {
     val caps = state.capabilities
     return ModelConfig(
-        checkpoint = if (caps.hasCheckpointName) ModelField(
-            label = R.string.label_checkpoint,
-            selectedValue = state.selectedCheckpoint,
-            options = state.availableCheckpoints,
-            filteredOptions = state.filteredCheckpoints,
-            onValueChange = callbacks.onCheckpointChange ?: noOpString,
-            isVisible = true
-        ) else null,
+        checkpoint = modelFieldIf(
+            caps.hasCheckpointName,
+            R.string.label_checkpoint,
+            state.selectedCheckpoint,
+            state.availableCheckpoints,
+            state.filteredCheckpoints,
+            callbacks.onCheckpointChange
+        ),
 
-        unet = if (caps.hasUnetName) ModelField(
-            label = R.string.label_unet,
-            selectedValue = state.selectedUnet,
-            options = state.availableUnets,
-            filteredOptions = state.filteredUnets,
-            onValueChange = callbacks.onUnetChange ?: noOpString,
-            isVisible = true
-        ) else null,
+        unet = modelFieldIf(
+            caps.hasUnetName,
+            R.string.label_unet,
+            state.selectedUnet,
+            state.availableUnets,
+            state.filteredUnets,
+            callbacks.onUnetChange
+        ),
 
-        vae = if (caps.hasVaeName) ModelField(
-            label = R.string.label_vae,
-            selectedValue = state.selectedVae,
-            options = state.availableVaes,
-            filteredOptions = state.filteredVaes,
-            onValueChange = callbacks.onVaeChange ?: noOpString,
-            isVisible = true
-        ) else null,
+        vae = modelFieldIf(
+            caps.hasVaeName,
+            R.string.label_vae,
+            state.selectedVae,
+            state.availableVaes,
+            state.filteredVaes,
+            callbacks.onVaeChange
+        ),
 
-        clip = if (caps.hasClipName) ModelField(
-            label = R.string.label_clip,
-            selectedValue = state.selectedClip,
-            options = state.availableClips,
-            filteredOptions = state.filteredClips,
-            onValueChange = callbacks.onClipChange ?: noOpString,
-            isVisible = true
-        ) else null,
+        clip = modelFieldIf(
+            caps.hasClipName,
+            R.string.label_clip,
+            state.selectedClip,
+            state.availableClips,
+            state.filteredClips,
+            callbacks.onClipChange
+        ),
 
-        clip1 = if (caps.hasClipName1) ModelField(
-            label = R.string.label_clip1,
-            selectedValue = state.selectedClip1,
-            options = state.availableClips,
-            filteredOptions = state.filteredClips1,
-            onValueChange = callbacks.onClip1Change ?: noOpString,
-            isVisible = true
-        ) else null,
+        clip1 = modelFieldIf(
+            caps.hasClipName1,
+            R.string.label_clip1,
+            state.selectedClip1,
+            state.availableClips,
+            state.filteredClips1,
+            callbacks.onClip1Change
+        ),
 
-        clip2 = if (caps.hasClipName2) ModelField(
-            label = R.string.label_clip2,
-            selectedValue = state.selectedClip2,
-            options = state.availableClips,
-            filteredOptions = state.filteredClips2,
-            onValueChange = callbacks.onClip2Change ?: noOpString,
-            isVisible = true
-        ) else null,
+        clip2 = modelFieldIf(
+            caps.hasClipName2,
+            R.string.label_clip2,
+            state.selectedClip2,
+            state.availableClips,
+            state.filteredClips2,
+            callbacks.onClip2Change
+        ),
 
-        clip3 = if (caps.hasClipName3) ModelField(
-            label = R.string.label_clip3,
-            selectedValue = state.selectedClip3,
-            options = state.availableClips,
-            filteredOptions = state.filteredClips3,
-            onValueChange = callbacks.onClip3Change ?: noOpString,
-            isVisible = true
-        ) else null,
+        clip3 = modelFieldIf(
+            caps.hasClipName3,
+            R.string.label_clip3,
+            state.selectedClip3,
+            state.availableClips,
+            state.filteredClips3,
+            callbacks.onClip3Change
+        ),
 
-        clip4 = if (caps.hasClipName4) ModelField(
-            label = R.string.label_clip4,
-            selectedValue = state.selectedClip4,
-            options = state.availableClips,
-            filteredOptions = state.filteredClips4,
-            onValueChange = callbacks.onClip4Change ?: noOpString,
-            isVisible = true
-        ) else null,
+        clip4 = modelFieldIf(
+            caps.hasClipName4,
+            R.string.label_clip4,
+            state.selectedClip4,
+            state.availableClips,
+            state.filteredClips4,
+            callbacks.onClip4Change
+        ),
 
-        textEncoder = if (caps.hasTextEncoderName) ModelField(
-            label = R.string.label_text_encoder,
-            selectedValue = state.selectedTextEncoder,
-            options = state.availableTextEncoders,
-            filteredOptions = state.filteredTextEncoders,
-            onValueChange = callbacks.onTextEncoderChange ?: noOpString,
-            isVisible = true
-        ) else null,
+        textEncoder = modelFieldIf(
+            caps.hasTextEncoderName,
+            R.string.label_text_encoder,
+            state.selectedTextEncoder,
+            state.availableTextEncoders,
+            state.filteredTextEncoders,
+            callbacks.onTextEncoderChange
+        ),
 
-        latentUpscaleModel = if (caps.hasLatentUpscaleModel) ModelField(
-            label = R.string.label_latent_upscale_model,
-            selectedValue = state.selectedLatentUpscaleModel,
-            options = state.availableLatentUpscaleModels,
-            filteredOptions = state.filteredLatentUpscaleModels,
-            onValueChange = callbacks.onLatentUpscaleModelChange ?: noOpString,
-            isVisible = true
-        ) else null
+        latentUpscaleModel = modelFieldIf(
+            caps.hasLatentUpscaleModel,
+            R.string.label_latent_upscale_model,
+            state.selectedLatentUpscaleModel,
+            state.availableLatentUpscaleModels,
+            state.filteredLatentUpscaleModels,
+            callbacks.onLatentUpscaleModelChange
+        )
     )
 }
 
@@ -237,34 +260,34 @@ internal fun buildCommonLoraConfig(
 ): LoraConfig {
     val caps = state.capabilities
     return LoraConfig(
-        loraName = if (caps.hasLoraName) ModelField(
-            label = R.string.label_lora,
-            selectedValue = state.selectedLoraName,
-            options = state.availableLoras,
-            filteredOptions = state.filteredLoras,
-            onValueChange = callbacks.onMandatoryLoraChange ?: noOpString,
-            isVisible = true
-        ) else null,
+        loraName = modelFieldIf(
+            caps.hasLoraName,
+            R.string.label_lora,
+            state.selectedLoraName,
+            state.availableLoras,
+            state.filteredLoras,
+            callbacks.onMandatoryLoraChange
+        ),
 
-        primaryChain = if (caps.hasLora) LoraChainField(
-            title = R.string.title_lora_chain,
+        primaryChain = buildLoraChainField(
+            titleResId = R.string.title_lora_chain,
             chain = state.loraChain,
             availableLoras = state.availableLoras,
-            onAdd = callbacks.onAddLora ?: noOpUnit,
-            onRemove = callbacks.onRemoveLora ?: noOpInt,
-            onNameChange = callbacks.onLoraNameChange ?: noOpIntString,
-            onStrengthChange = callbacks.onLoraStrengthChange ?: noOpIntFloat,
-            isVisible = true
-        ) else null
+            isVisible = caps.hasLora,
+            onAdd = callbacks.onAddLora,
+            onRemove = callbacks.onRemoveLora,
+            onNameChange = callbacks.onLoraNameChange,
+            onStrengthChange = callbacks.onLoraStrengthChange
+        )
     )
 }
 
 /**
- * Build a LoraChainField for video dual-model patterns.
+ * Build a LoraChainField that is only shown when [isVisible]; null otherwise.
  *
- * Used by TTV/ITV screens for highnoise and lownoise LoRA chains.
+ * Used for the primary chain and the video dual-model (highnoise/lownoise) chains.
  */
-internal fun buildVideoLoraChain(
+internal fun buildLoraChainField(
     titleResId: Int,
     chain: List<sh.hnet.comfychair.model.LoraSelection>,
     availableLoras: List<String>,

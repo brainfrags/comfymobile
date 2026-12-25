@@ -30,12 +30,14 @@ import sh.hnet.comfychair.model.WorkflowValues
 import sh.hnet.comfychair.storage.AppSettings
 import sh.hnet.comfychair.ui.components.shared.WorkflowItemBase
 import sh.hnet.comfychair.util.DebugLogger
+import sh.hnet.comfychair.util.InpaintMaskRewriter
 import sh.hnet.comfychair.util.LoraChainManager
 import sh.hnet.comfychair.util.Obfuscator
 import sh.hnet.comfychair.util.SeasonalPrompts
 import sh.hnet.comfychair.util.UuidUtils
 import sh.hnet.comfychair.util.ValidationUtils
 import sh.hnet.comfychair.viewmodel.base.BaseGenerationViewModel
+import sh.hnet.comfychair.viewmodel.base.ImageUploadResult
 
 /**
  * Data class representing a path drawn on the mask canvas
@@ -291,6 +293,9 @@ class ImageToImageViewModel : BaseGenerationViewModel<ImageToImageUiState, Image
 
     override val initialState = ImageToImageUiState()
 
+    override val eventOwnerId: String
+        get() = OWNER_ID
+
     // Constants
     companion object {
         private const val TAG = "ImageToImage"
@@ -314,56 +319,31 @@ class ImageToImageViewModel : BaseGenerationViewModel<ImageToImageUiState, Image
             ConnectionManager.modelCache.collect { cache ->
                 _uiState.update { state ->
                     // Apply deferred selections first, then validate or fall back to first available
-                    val checkpoint = state.deferredCheckpoint?.takeIf { it in cache.checkpoints }
-                        ?: validateModelSelection(state.selectedCheckpoint, cache.checkpoints)
-                    val unet = state.deferredUnet?.takeIf { it in cache.unets }
-                        ?: validateModelSelection(state.selectedUnet, cache.unets)
-                    val vae = state.deferredVae?.takeIf { it in cache.vaes }
-                        ?: validateModelSelection(state.selectedVae, cache.vaes)
-                    val clip = state.deferredClip?.takeIf { it in cache.clips }
-                        ?: validateModelSelection(state.selectedClip, cache.clips)
-                    val clip1 = state.deferredClip1?.takeIf { it in cache.clips }
-                        ?: validateModelSelection(state.selectedClip1, cache.clips)
-                    val clip2 = state.deferredClip2?.takeIf { it in cache.clips }
-                        ?: validateModelSelection(state.selectedClip2, cache.clips)
-                    val clip3 = state.deferredClip3?.takeIf { it in cache.clips }
-                        ?: validateModelSelection(state.selectedClip3, cache.clips)
-                    val clip4 = state.deferredClip4?.takeIf { it in cache.clips }
-                        ?: validateModelSelection(state.selectedClip4, cache.clips)
-                    val textEncoder = state.deferredTextEncoder?.takeIf { it in cache.textEncoders }
-                        ?: validateModelSelection(state.selectedTextEncoder, cache.textEncoders)
-                    val latentUpscaleModel = state.deferredLatentUpscaleModel?.takeIf { it in cache.latentUpscaleModels }
-                        ?: validateModelSelection(state.selectedLatentUpscaleModel, cache.latentUpscaleModels)
-                    val editingUnet = state.deferredEditingUnet?.takeIf { it in cache.unets }
-                        ?: validateModelSelection(state.selectedEditingUnet, cache.unets)
-                    val editingVae = state.deferredEditingVae?.takeIf { it in cache.vaes }
-                        ?: validateModelSelection(state.selectedEditingVae, cache.vaes)
-                    val editingClip = state.deferredEditingClip?.takeIf { it in cache.clips }
-                        ?: validateModelSelection(state.selectedEditingClip, cache.clips)
-                    val editingClip1 = state.deferredEditingClip1?.takeIf { it in cache.clips }
-                        ?: validateModelSelection(state.selectedEditingClip1, cache.clips)
-                    val editingClip2 = state.deferredEditingClip2?.takeIf { it in cache.clips }
-                        ?: validateModelSelection(state.selectedEditingClip2, cache.clips)
-                    val editingClip3 = state.deferredEditingClip3?.takeIf { it in cache.clips }
-                        ?: validateModelSelection(state.selectedEditingClip3, cache.clips)
-                    val editingClip4 = state.deferredEditingClip4?.takeIf { it in cache.clips }
-                        ?: validateModelSelection(state.selectedEditingClip4, cache.clips)
-                    val editingLora = state.deferredEditingLora?.takeIf { it in cache.loras }
-                        ?: validateModelSelection(state.selectedEditingLora, cache.loras)
-                    val editingTextEncoder = state.deferredEditingTextEncoder?.takeIf { it in cache.textEncoders }
-                        ?: validateModelSelection(state.selectedEditingTextEncoder, cache.textEncoders)
-                    val editingLatentUpscaleModel = state.deferredEditingLatentUpscaleModel?.takeIf { it in cache.latentUpscaleModels }
-                        ?: validateModelSelection(state.selectedEditingLatentUpscaleModel, cache.latentUpscaleModels)
-                    val editingCheckpoint = state.deferredEditingCheckpoint?.takeIf { it in cache.checkpoints }
-                        ?: validateModelSelection(state.selectedEditingCheckpoint, cache.checkpoints)
-                    val editingHighnoiseUnet = state.deferredEditingHighnoiseUnet?.takeIf { it in cache.unets }
-                        ?: validateModelSelection(state.selectedEditingHighnoiseUnet, cache.unets)
-                    val editingLownoiseUnet = state.deferredEditingLownoiseUnet?.takeIf { it in cache.unets }
-                        ?: validateModelSelection(state.selectedEditingLownoiseUnet, cache.unets)
-                    val editingHighnoiseLora = state.deferredEditingHighnoiseLora?.takeIf { it in cache.loras }
-                        ?: validateModelSelection(state.selectedEditingHighnoiseLora, cache.loras)
-                    val editingLownoiseLora = state.deferredEditingLownoiseLora?.takeIf { it in cache.loras }
-                        ?: validateModelSelection(state.selectedEditingLownoiseLora, cache.loras)
+                    val checkpoint = resolveModel(state.deferredCheckpoint, state.selectedCheckpoint, cache.checkpoints)
+                    val unet = resolveModel(state.deferredUnet, state.selectedUnet, cache.unets)
+                    val vae = resolveModel(state.deferredVae, state.selectedVae, cache.vaes)
+                    val clip = resolveModel(state.deferredClip, state.selectedClip, cache.clips)
+                    val clip1 = resolveModel(state.deferredClip1, state.selectedClip1, cache.clips)
+                    val clip2 = resolveModel(state.deferredClip2, state.selectedClip2, cache.clips)
+                    val clip3 = resolveModel(state.deferredClip3, state.selectedClip3, cache.clips)
+                    val clip4 = resolveModel(state.deferredClip4, state.selectedClip4, cache.clips)
+                    val textEncoder = resolveModel(state.deferredTextEncoder, state.selectedTextEncoder, cache.textEncoders)
+                    val latentUpscaleModel = resolveModel(state.deferredLatentUpscaleModel, state.selectedLatentUpscaleModel, cache.latentUpscaleModels)
+                    val editingUnet = resolveModel(state.deferredEditingUnet, state.selectedEditingUnet, cache.unets)
+                    val editingVae = resolveModel(state.deferredEditingVae, state.selectedEditingVae, cache.vaes)
+                    val editingClip = resolveModel(state.deferredEditingClip, state.selectedEditingClip, cache.clips)
+                    val editingClip1 = resolveModel(state.deferredEditingClip1, state.selectedEditingClip1, cache.clips)
+                    val editingClip2 = resolveModel(state.deferredEditingClip2, state.selectedEditingClip2, cache.clips)
+                    val editingClip3 = resolveModel(state.deferredEditingClip3, state.selectedEditingClip3, cache.clips)
+                    val editingClip4 = resolveModel(state.deferredEditingClip4, state.selectedEditingClip4, cache.clips)
+                    val editingLora = resolveModel(state.deferredEditingLora, state.selectedEditingLora, cache.loras)
+                    val editingTextEncoder = resolveModel(state.deferredEditingTextEncoder, state.selectedEditingTextEncoder, cache.textEncoders)
+                    val editingLatentUpscaleModel = resolveModel(state.deferredEditingLatentUpscaleModel, state.selectedEditingLatentUpscaleModel, cache.latentUpscaleModels)
+                    val editingCheckpoint = resolveModel(state.deferredEditingCheckpoint, state.selectedEditingCheckpoint, cache.checkpoints)
+                    val editingHighnoiseUnet = resolveModel(state.deferredEditingHighnoiseUnet, state.selectedEditingHighnoiseUnet, cache.unets)
+                    val editingLownoiseUnet = resolveModel(state.deferredEditingLownoiseUnet, state.selectedEditingLownoiseUnet, cache.unets)
+                    val editingHighnoiseLora = resolveModel(state.deferredEditingHighnoiseLora, state.selectedEditingHighnoiseLora, cache.loras)
+                    val editingLownoiseLora = resolveModel(state.deferredEditingLownoiseLora, state.selectedEditingLownoiseLora, cache.loras)
 
                     state.copy(
                         availableCheckpoints = cache.checkpoints,
@@ -636,13 +616,11 @@ class ImageToImageViewModel : BaseGenerationViewModel<ImageToImageUiState, Image
 
         // Load model into appropriate field based on capabilities
         val selectedCheckpoint = if (capabilities.hasCheckpointName) {
-            savedModel?.takeIf { it in cache.checkpoints }
-                ?: validateModelSelection("", cache.checkpoints)
+            resolveModel(savedModel, "", cache.checkpoints)
         } else ""
 
         val selectedUnet = if (capabilities.hasUnetName) {
-            savedModel?.takeIf { it in cache.unets }
-                ?: validateModelSelection("", cache.unets)
+            resolveModel(savedModel, "", cache.unets)
         } else ""
 
         _uiState.value = state.copy(
@@ -669,22 +647,14 @@ class ImageToImageViewModel : BaseGenerationViewModel<ImageToImageUiState, Image
             // Model selections - load into appropriate fields based on capabilities
             selectedCheckpoint = selectedCheckpoint,
             selectedUnet = selectedUnet,
-            selectedVae = savedVae?.takeIf { it in cache.vaes }
-                ?: validateModelSelection("", cache.vaes),
-            selectedClip = savedClip?.takeIf { it in cache.clips }
-                ?: validateModelSelection("", cache.clips),
-            selectedClip1 = savedClip1?.takeIf { it in cache.clips }
-                ?: validateModelSelection("", cache.clips),
-            selectedClip2 = savedClip2?.takeIf { it in cache.clips }
-                ?: validateModelSelection("", cache.clips),
-            selectedClip3 = savedClip3?.takeIf { it in cache.clips }
-                ?: validateModelSelection("", cache.clips),
-            selectedClip4 = savedClip4?.takeIf { it in cache.clips }
-                ?: validateModelSelection("", cache.clips),
-            selectedTextEncoder = savedValues?.textEncoderModel?.takeIf { it in cache.textEncoders }
-                ?: validateModelSelection("", cache.textEncoders),
-            selectedLatentUpscaleModel = savedValues?.latentUpscaleModel?.takeIf { it in cache.latentUpscaleModels }
-                ?: validateModelSelection("", cache.latentUpscaleModels),
+            selectedVae = resolveModel(savedVae, "", cache.vaes),
+            selectedClip = resolveModel(savedClip, "", cache.clips),
+            selectedClip1 = resolveModel(savedClip1, "", cache.clips),
+            selectedClip2 = resolveModel(savedClip2, "", cache.clips),
+            selectedClip3 = resolveModel(savedClip3, "", cache.clips),
+            selectedClip4 = resolveModel(savedClip4, "", cache.clips),
+            selectedTextEncoder = resolveModel(savedValues?.textEncoderModel, "", cache.textEncoders),
+            selectedLatentUpscaleModel = resolveModel(savedValues?.latentUpscaleModel, "", cache.latentUpscaleModels),
 
             // Deferred values - applied when model cache updates
             deferredCheckpoint = if (capabilities.hasCheckpointName) savedModel else null,
@@ -783,37 +753,22 @@ class ImageToImageViewModel : BaseGenerationViewModel<ImageToImageUiState, Image
             editingNegativePrompt = savedValues?.negativePrompt
                 ?: defaults?.negativePrompt ?: "",
             // Apply model selections immediately if models are loaded, otherwise use validated empty
-            selectedEditingUnet = savedEditingUnet?.takeIf { it in cache.unets }
-                ?: validateModelSelection(state.selectedEditingUnet, cache.unets),
-            selectedEditingLora = savedEditingLora?.takeIf { it in cache.loras }
-                ?: validateModelSelection(state.selectedEditingLora, cache.loras),
-            selectedEditingVae = savedEditingVae?.takeIf { it in cache.vaes }
-                ?: validateModelSelection(state.selectedEditingVae, cache.vaes),
-            selectedEditingClip = savedEditingClip?.takeIf { it in cache.clips }
-                ?: validateModelSelection(state.selectedEditingClip, cache.clips),
-            selectedEditingClip1 = savedEditingClip1?.takeIf { it in cache.clips }
-                ?: validateModelSelection(state.selectedEditingClip1, cache.clips),
-            selectedEditingClip2 = savedEditingClip2?.takeIf { it in cache.clips }
-                ?: validateModelSelection(state.selectedEditingClip2, cache.clips),
-            selectedEditingClip3 = savedEditingClip3?.takeIf { it in cache.clips }
-                ?: validateModelSelection(state.selectedEditingClip3, cache.clips),
-            selectedEditingClip4 = savedEditingClip4?.takeIf { it in cache.clips }
-                ?: validateModelSelection(state.selectedEditingClip4, cache.clips),
-            selectedEditingTextEncoder = savedEditingTextEncoder?.takeIf { it in cache.textEncoders }
-                ?: validateModelSelection(state.selectedEditingTextEncoder, cache.textEncoders),
-            selectedEditingLatentUpscaleModel = savedEditingLatentUpscaleModel?.takeIf { it in cache.latentUpscaleModels }
-                ?: validateModelSelection(state.selectedEditingLatentUpscaleModel, cache.latentUpscaleModels),
+            selectedEditingUnet = resolveModel(savedEditingUnet, state.selectedEditingUnet, cache.unets),
+            selectedEditingLora = resolveModel(savedEditingLora, state.selectedEditingLora, cache.loras),
+            selectedEditingVae = resolveModel(savedEditingVae, state.selectedEditingVae, cache.vaes),
+            selectedEditingClip = resolveModel(savedEditingClip, state.selectedEditingClip, cache.clips),
+            selectedEditingClip1 = resolveModel(savedEditingClip1, state.selectedEditingClip1, cache.clips),
+            selectedEditingClip2 = resolveModel(savedEditingClip2, state.selectedEditingClip2, cache.clips),
+            selectedEditingClip3 = resolveModel(savedEditingClip3, state.selectedEditingClip3, cache.clips),
+            selectedEditingClip4 = resolveModel(savedEditingClip4, state.selectedEditingClip4, cache.clips),
+            selectedEditingTextEncoder = resolveModel(savedEditingTextEncoder, state.selectedEditingTextEncoder, cache.textEncoders),
+            selectedEditingLatentUpscaleModel = resolveModel(savedEditingLatentUpscaleModel, state.selectedEditingLatentUpscaleModel, cache.latentUpscaleModels),
             // Checkpoint and dual-model patterns (for checkpoint-based and video-style workflows)
-            selectedEditingCheckpoint = savedEditingCheckpoint?.takeIf { it in cache.checkpoints }
-                ?: validateModelSelection(state.selectedEditingCheckpoint, cache.checkpoints),
-            selectedEditingHighnoiseUnet = savedEditingHighnoiseUnet?.takeIf { it in cache.unets }
-                ?: validateModelSelection(state.selectedEditingHighnoiseUnet, cache.unets),
-            selectedEditingLownoiseUnet = savedEditingLownoiseUnet?.takeIf { it in cache.unets }
-                ?: validateModelSelection(state.selectedEditingLownoiseUnet, cache.unets),
-            selectedEditingHighnoiseLora = savedEditingHighnoiseLora?.takeIf { it in cache.loras }
-                ?: validateModelSelection(state.selectedEditingHighnoiseLora, cache.loras),
-            selectedEditingLownoiseLora = savedEditingLownoiseLora?.takeIf { it in cache.loras }
-                ?: validateModelSelection(state.selectedEditingLownoiseLora, cache.loras),
+            selectedEditingCheckpoint = resolveModel(savedEditingCheckpoint, state.selectedEditingCheckpoint, cache.checkpoints),
+            selectedEditingHighnoiseUnet = resolveModel(savedEditingHighnoiseUnet, state.selectedEditingHighnoiseUnet, cache.unets),
+            selectedEditingLownoiseUnet = resolveModel(savedEditingLownoiseUnet, state.selectedEditingLownoiseUnet, cache.unets),
+            selectedEditingHighnoiseLora = resolveModel(savedEditingHighnoiseLora, state.selectedEditingHighnoiseLora, cache.loras),
+            selectedEditingLownoiseLora = resolveModel(savedEditingLownoiseLora, state.selectedEditingLownoiseLora, cache.loras),
             // Set deferred values - these will be applied when model cache updates
             deferredEditingUnet = savedEditingUnet,
             deferredEditingVae = savedEditingVae,
@@ -1154,10 +1109,6 @@ class ImageToImageViewModel : BaseGenerationViewModel<ImageToImageUiState, Image
         }
     }
 
-    fun hasMask(): Boolean {
-        return _uiState.value.maskPaths.isNotEmpty()
-    }
-
     /**
      * Generate the mask bitmap from current paths
      * Returns black/white bitmap where white = inpaint area
@@ -1453,36 +1404,54 @@ class ImageToImageViewModel : BaseGenerationViewModel<ImageToImageUiState, Image
 
     // Unified LoRA chain callbacks
 
+    private fun editLoraChain(edit: (ImageToImageUiState, List<LoraSelection>) -> List<LoraSelection>) {
+        if (updateLoraChain({ it.loraChain }, { s, c -> s.copy(loraChain = c) }, edit)) savePreferences()
+    }
+
+    private fun editEditingLoraChain(edit: (ImageToImageUiState, List<LoraSelection>) -> List<LoraSelection>) {
+        if (updateLoraChain({ it.editingLoraChain }, { s, c -> s.copy(editingLoraChain = c) }, edit)) savePreferences()
+    }
+
+    private fun editEditingHighnoiseLoraChain(edit: (ImageToImageUiState, List<LoraSelection>) -> List<LoraSelection>) {
+        if (updateLoraChain({ it.editingHighnoiseLoraChain }, { s, c -> s.copy(editingHighnoiseLoraChain = c) }, edit)) savePreferences()
+    }
+
+    private fun editEditingLownoiseLoraChain(edit: (ImageToImageUiState, List<LoraSelection>) -> List<LoraSelection>) {
+        if (updateLoraChain({ it.editingLownoiseLoraChain }, { s, c -> s.copy(editingLownoiseLoraChain = c) }, edit)) savePreferences()
+    }
+
     fun onAddLora() {
-        val state = _uiState.value
-        val newChain = LoraChainManager.addLora(state.loraChain, state.availableLoras)
-        if (newChain === state.loraChain) return // No change
-        _uiState.value = state.copy(loraChain = newChain)
-        savePreferences()
+        editLoraChain { s, c -> LoraChainManager.addLora(c, s.availableLoras) }
     }
 
     fun onRemoveLora(index: Int) {
-        val state = _uiState.value
-        val newChain = LoraChainManager.removeLora(state.loraChain, index)
-        if (newChain === state.loraChain) return // No change
-        _uiState.value = state.copy(loraChain = newChain)
-        savePreferences()
+        editLoraChain { _, c -> LoraChainManager.removeLora(c, index) }
     }
 
     fun onLoraNameChange(index: Int, name: String) {
-        val state = _uiState.value
-        val newChain = LoraChainManager.updateLoraName(state.loraChain, index, name)
-        if (newChain === state.loraChain) return // No change
-        _uiState.value = state.copy(loraChain = newChain)
-        savePreferences()
+        editLoraChain { _, c -> LoraChainManager.updateLoraName(c, index, name) }
     }
 
     fun onLoraStrengthChange(index: Int, strength: Float) {
+        editLoraChain { _, c -> LoraChainManager.updateLoraStrength(c, index, strength) }
+    }
+
+    /**
+     * Single merged workflow list: the chosen workflow decides the mode
+     * (img2img/inpainting workflows vs reference-image editing workflows).
+     */
+    fun onAnyWorkflowChange(workflowName: String) {
         val state = _uiState.value
-        val newChain = LoraChainManager.updateLoraStrength(state.loraChain, index, strength)
-        if (newChain === state.loraChain) return // No change
-        _uiState.value = state.copy(loraChain = newChain)
-        savePreferences()
+        when {
+            state.availableWorkflows.any { it.name == workflowName } -> {
+                if (state.mode != ImageToImageMode.INPAINTING) onModeChange(ImageToImageMode.INPAINTING)
+                onWorkflowChange(workflowName)
+            }
+            state.editingWorkflows.any { it.name == workflowName } -> {
+                if (state.mode != ImageToImageMode.EDITING) onModeChange(ImageToImageMode.EDITING)
+                onEditingWorkflowChange(workflowName)
+            }
+        }
     }
 
     // Editing mode callbacks
@@ -1611,11 +1580,6 @@ class ImageToImageViewModel : BaseGenerationViewModel<ImageToImageUiState, Image
         savePreferences()
     }
 
-    fun onEditingNegativePromptChange(negativePrompt: String) {
-        _uiState.value = _uiState.value.copy(editingNegativePrompt = negativePrompt)
-        savePreferences()
-    }
-
     fun onEditingRandomSeedToggle() {
         _uiState.value = _uiState.value.copy(editingRandomSeed = !_uiState.value.editingRandomSeed)
         savePreferences()
@@ -1665,113 +1629,53 @@ class ImageToImageViewModel : BaseGenerationViewModel<ImageToImageUiState, Image
     // Editing mode LoRA chain callbacks
 
     fun onAddEditingLora() {
-        val state = _uiState.value
-        val newChain = LoraChainManager.addLora(state.editingLoraChain, state.availableLoras)
-        if (newChain === state.editingLoraChain) return // No change
-
-        _uiState.value = state.copy(editingLoraChain = newChain)
-        savePreferences()
+        editEditingLoraChain { s, c -> LoraChainManager.addLora(c, s.availableLoras) }
     }
 
     fun onRemoveEditingLora(index: Int) {
-        val state = _uiState.value
-        val newChain = LoraChainManager.removeLora(state.editingLoraChain, index)
-        if (newChain === state.editingLoraChain) return // No change
-
-        _uiState.value = state.copy(editingLoraChain = newChain)
-        savePreferences()
+        editEditingLoraChain { _, c -> LoraChainManager.removeLora(c, index) }
     }
 
     fun onEditingLoraNameChange(index: Int, name: String) {
-        val state = _uiState.value
-        val newChain = LoraChainManager.updateLoraName(state.editingLoraChain, index, name)
-        if (newChain === state.editingLoraChain) return // No change
-
-        _uiState.value = state.copy(editingLoraChain = newChain)
-        savePreferences()
+        editEditingLoraChain { _, c -> LoraChainManager.updateLoraName(c, index, name) }
     }
 
     fun onEditingLoraStrengthChange(index: Int, strength: Float) {
-        val state = _uiState.value
-        val newChain = LoraChainManager.updateLoraStrength(state.editingLoraChain, index, strength)
-        if (newChain === state.editingLoraChain) return // No change
-
-        _uiState.value = state.copy(editingLoraChain = newChain)
-        savePreferences()
+        editEditingLoraChain { _, c -> LoraChainManager.updateLoraStrength(c, index, strength) }
     }
 
     // Editing mode dual LoRA chain callbacks (highnoise/lownoise)
 
     fun onAddEditingHighnoiseLora() {
-        val state = _uiState.value
-        val newChain = LoraChainManager.addLora(state.editingHighnoiseLoraChain, state.availableLoras)
-        if (newChain === state.editingHighnoiseLoraChain) return // No change
-
-        _uiState.value = state.copy(editingHighnoiseLoraChain = newChain)
-        savePreferences()
+        editEditingHighnoiseLoraChain { s, c -> LoraChainManager.addLora(c, s.availableLoras) }
     }
 
     fun onRemoveEditingHighnoiseLora(index: Int) {
-        val state = _uiState.value
-        val newChain = LoraChainManager.removeLora(state.editingHighnoiseLoraChain, index)
-        if (newChain === state.editingHighnoiseLoraChain) return // No change
-
-        _uiState.value = state.copy(editingHighnoiseLoraChain = newChain)
-        savePreferences()
+        editEditingHighnoiseLoraChain { _, c -> LoraChainManager.removeLora(c, index) }
     }
 
     fun onEditingHighnoiseLoraNameChange(index: Int, name: String) {
-        val state = _uiState.value
-        val newChain = LoraChainManager.updateLoraName(state.editingHighnoiseLoraChain, index, name)
-        if (newChain === state.editingHighnoiseLoraChain) return // No change
-
-        _uiState.value = state.copy(editingHighnoiseLoraChain = newChain)
-        savePreferences()
+        editEditingHighnoiseLoraChain { _, c -> LoraChainManager.updateLoraName(c, index, name) }
     }
 
     fun onEditingHighnoiseLoraStrengthChange(index: Int, strength: Float) {
-        val state = _uiState.value
-        val newChain = LoraChainManager.updateLoraStrength(state.editingHighnoiseLoraChain, index, strength)
-        if (newChain === state.editingHighnoiseLoraChain) return // No change
-
-        _uiState.value = state.copy(editingHighnoiseLoraChain = newChain)
-        savePreferences()
+        editEditingHighnoiseLoraChain { _, c -> LoraChainManager.updateLoraStrength(c, index, strength) }
     }
 
     fun onAddEditingLownoiseLora() {
-        val state = _uiState.value
-        val newChain = LoraChainManager.addLora(state.editingLownoiseLoraChain, state.availableLoras)
-        if (newChain === state.editingLownoiseLoraChain) return // No change
-
-        _uiState.value = state.copy(editingLownoiseLoraChain = newChain)
-        savePreferences()
+        editEditingLownoiseLoraChain { s, c -> LoraChainManager.addLora(c, s.availableLoras) }
     }
 
     fun onRemoveEditingLownoiseLora(index: Int) {
-        val state = _uiState.value
-        val newChain = LoraChainManager.removeLora(state.editingLownoiseLoraChain, index)
-        if (newChain === state.editingLownoiseLoraChain) return // No change
-
-        _uiState.value = state.copy(editingLownoiseLoraChain = newChain)
-        savePreferences()
+        editEditingLownoiseLoraChain { _, c -> LoraChainManager.removeLora(c, index) }
     }
 
     fun onEditingLownoiseLoraNameChange(index: Int, name: String) {
-        val state = _uiState.value
-        val newChain = LoraChainManager.updateLoraName(state.editingLownoiseLoraChain, index, name)
-        if (newChain === state.editingLownoiseLoraChain) return // No change
-
-        _uiState.value = state.copy(editingLownoiseLoraChain = newChain)
-        savePreferences()
+        editEditingLownoiseLoraChain { _, c -> LoraChainManager.updateLoraName(c, index, name) }
     }
 
     fun onEditingLownoiseLoraStrengthChange(index: Int, strength: Float) {
-        val state = _uiState.value
-        val newChain = LoraChainManager.updateLoraStrength(state.editingLownoiseLoraChain, index, strength)
-        if (newChain === state.editingLownoiseLoraChain) return // No change
-
-        _uiState.value = state.copy(editingLownoiseLoraChain = newChain)
-        savePreferences()
+        editEditingLownoiseLoraChain { _, c -> LoraChainManager.updateLoraStrength(c, index, strength) }
     }
 
     // Validation
@@ -1808,11 +1712,7 @@ class ImageToImageViewModel : BaseGenerationViewModel<ImageToImageUiState, Image
         val context = applicationContext ?: return null
 
         // Check connection before uploading
-        val connected = suspendCoroutine { cont ->
-            ConnectionManager.ensureConnection(context) { success ->
-                cont.resumeWith(Result.success(success))
-            }
-        }
+        val connected = awaitConnection(context)
         if (!connected) return null  // Dialog already shown by ensureConnection
 
         val state = _uiState.value
@@ -1839,84 +1739,29 @@ class ImageToImageViewModel : BaseGenerationViewModel<ImageToImageUiState, Image
         sourceImage: Bitmap,
         state: ImageToImageUiState
     ): String? {
-        // Convert source image to PNG bytes
-        val sourceBytes = withContext(Dispatchers.IO) {
-            val outputStream = java.io.ByteArrayOutputStream()
-            sourceImage.compress(Bitmap.CompressFormat.PNG, 100, outputStream)
-            outputStream.toByteArray()
-        }
-
         // Upload source image
-        data class UploadResult(val filename: String?, val failureType: ConnectionFailure)
-        val sourceResult: UploadResult = withContext(Dispatchers.IO) {
-            kotlin.coroutines.suspendCoroutine { continuation ->
-                client.uploadImage(sourceBytes, UuidUtils.generateUniqueUploadFilename("editing_source")) { success, filename, _, failureType ->
-                    continuation.resumeWith(Result.success(UploadResult(if (success) filename else null, failureType)))
-                }
-            }
-        }
-
+        val sourceResult = uploadImageBytes(client, encodePng(sourceImage), "editing_source")
         if (sourceResult.filename == null) {
             // Check for stall or auth failure - show dialog instead of toast
-            if (sourceResult.failureType == ConnectionFailure.STALLED ||
-                sourceResult.failureType == ConnectionFailure.AUTHENTICATION) {
-                applicationContext?.let { ctx ->
-                    ConnectionManager.showConnectionAlert(ctx, sourceResult.failureType)
-                }
-            } else {
+            if (!showUploadFailureDialog(sourceResult)) {
                 _events.emit(ImageToImageEvent.ShowToast(R.string.error_save_image))
             }
             return null
         }
         val uploadedSource = sourceResult.filename
 
-        // Upload reference image 1 (if present)
+        // Upload reference images (if present). Stall/auth failures abort; other failures skip the image.
         var uploadedRef1: String? = null
         if (state.referenceImage1 != null) {
-            val ref1Bytes = withContext(Dispatchers.IO) {
-                val outputStream = java.io.ByteArrayOutputStream()
-                state.referenceImage1.compress(Bitmap.CompressFormat.PNG, 100, outputStream)
-                outputStream.toByteArray()
-            }
-            val ref1Result: UploadResult = withContext(Dispatchers.IO) {
-                kotlin.coroutines.suspendCoroutine { continuation ->
-                    client.uploadImage(ref1Bytes, UuidUtils.generateUniqueUploadFilename("reference_1")) { success, filename, _, failureType ->
-                        continuation.resumeWith(Result.success(UploadResult(if (success) filename else null, failureType)))
-                    }
-                }
-            }
-            if (ref1Result.filename == null && (ref1Result.failureType == ConnectionFailure.STALLED ||
-                ref1Result.failureType == ConnectionFailure.AUTHENTICATION)) {
-                applicationContext?.let { ctx ->
-                    ConnectionManager.showConnectionAlert(ctx, ref1Result.failureType)
-                }
-                return null
-            }
+            val ref1Result = uploadImageBytes(client, encodePng(state.referenceImage1), "reference_1")
+            if (ref1Result.filename == null && showUploadFailureDialog(ref1Result)) return null
             uploadedRef1 = ref1Result.filename
         }
 
-        // Upload reference image 2 (if present)
         var uploadedRef2: String? = null
         if (state.referenceImage2 != null) {
-            val ref2Bytes = withContext(Dispatchers.IO) {
-                val outputStream = java.io.ByteArrayOutputStream()
-                state.referenceImage2.compress(Bitmap.CompressFormat.PNG, 100, outputStream)
-                outputStream.toByteArray()
-            }
-            val ref2Result: UploadResult = withContext(Dispatchers.IO) {
-                kotlin.coroutines.suspendCoroutine { continuation ->
-                    client.uploadImage(ref2Bytes, UuidUtils.generateUniqueUploadFilename("reference_2")) { success, filename, _, failureType ->
-                        continuation.resumeWith(Result.success(UploadResult(if (success) filename else null, failureType)))
-                    }
-                }
-            }
-            if (ref2Result.filename == null && (ref2Result.failureType == ConnectionFailure.STALLED ||
-                ref2Result.failureType == ConnectionFailure.AUTHENTICATION)) {
-                applicationContext?.let { ctx ->
-                    ConnectionManager.showConnectionAlert(ctx, ref2Result.failureType)
-                }
-                return null
-            }
+            val ref2Result = uploadImageBytes(client, encodePng(state.referenceImage2), "reference_2")
+            if (ref2Result.filename == null && showUploadFailureDialog(ref2Result)) return null
             uploadedRef2 = ref2Result.filename
         }
 
@@ -1956,56 +1801,44 @@ class ImageToImageViewModel : BaseGenerationViewModel<ImageToImageUiState, Image
     }
 
     /**
-     * Prepare workflow for Inpainting mode (requires mask)
+     * Prepare workflow for Inpainting mode (mask optional - without one it is plain img2img)
      */
     private suspend fun prepareInpaintingWorkflow(
         client: ComfyUIClient,
         sourceImage: Bitmap,
         state: ImageToImageUiState
     ): String? {
-        // Generate mask
-        val maskBitmap = generateMaskBitmap()
-        if (maskBitmap == null) {
-            _events.emit(ImageToImageEvent.ShowToast(R.string.hint_paint_mask))
-            return null
-        }
+        suspend fun upload(bitmap: Bitmap, prefix: String): ImageUploadResult =
+            uploadImageBytes(client, encodePng(bitmap), prefix)
 
-        // Combine source image with mask in alpha channel
-        val imageWithMask = combineImageWithMask(sourceImage, maskBitmap)
-        maskBitmap.recycle()
-
-        // Convert bitmap to PNG byte array
-        val imageBytes = withContext(Dispatchers.IO) {
-            val outputStream = java.io.ByteArrayOutputStream()
-            imageWithMask.compress(Bitmap.CompressFormat.PNG, 100, outputStream)
-            outputStream.toByteArray()
-        }
-
-        imageWithMask.recycle()
-
-        // Upload to ComfyUI
-        data class UploadResult(val filename: String?, val failureType: ConnectionFailure)
-        val uploadResult: UploadResult = withContext(Dispatchers.IO) {
-            kotlin.coroutines.suspendCoroutine { continuation ->
-                client.uploadImage(imageBytes, UuidUtils.generateUniqueUploadFilename("inpaint_source")) { success, filename, _, failureType ->
-                    continuation.resumeWith(Result.success(UploadResult(if (success) filename else null, failureType)))
-                }
-            }
-        }
-
-        if (uploadResult.filename == null) {
+        suspend fun reportUploadFailure(result: ImageUploadResult) {
             // Check for stall or auth failure - show dialog instead of toast
-            if (uploadResult.failureType == ConnectionFailure.STALLED ||
-                uploadResult.failureType == ConnectionFailure.AUTHENTICATION) {
-                applicationContext?.let { ctx ->
-                    ConnectionManager.showConnectionAlert(ctx, uploadResult.failureType)
-                }
-            } else {
+            if (!showUploadFailureDialog(result)) {
                 _events.emit(ImageToImageEvent.ShowToast(R.string.error_save_image))
             }
+        }
+
+        // Upload source image as-is (opaque). Mask goes up as its own file so the
+        // masked pixels keep their colours (alpha=0 on a premultiplied bitmap wipes RGB).
+        val uploadResult = upload(sourceImage, "inpaint_source")
+        if (uploadResult.filename == null) {
+            reportUploadFailure(uploadResult)
             return null
         }
         val uploadedFilename = uploadResult.filename
+
+        // Mask is optional: none -> whole image is re-sampled (plain img2img)
+        var uploadedMask: String? = null
+        val maskBitmap = generateMaskBitmap()
+        if (maskBitmap != null) {
+            val maskResult = upload(maskBitmap, "inpaint_mask")
+            maskBitmap.recycle()
+            if (maskResult.filename == null) {
+                reportUploadFailure(maskResult)
+                return null
+            }
+            uploadedMask = maskResult.filename
+        }
 
         // Prepare workflow JSON using unified fields
         val baseWorkflow = WorkflowManager.prepareImageToImageWorkflowById(
@@ -2033,36 +1866,11 @@ class ImageToImageViewModel : BaseGenerationViewModel<ImageToImageUiState, Image
             imageFilename = uploadedFilename
         ) ?: return null
 
+        // Point the workflow's mask inputs at the uploaded mask (or a full mask when none)
+        val maskedWorkflow = InpaintMaskRewriter.apply(baseWorkflow, uploadedMask)
+
         // Inject unified LoRA chain
-        return WorkflowManager.injectLoraChain(baseWorkflow, state.loraChain, WorkflowType.ITI_INPAINTING)
-    }
-
-    /**
-     * Combine source image with mask in alpha channel (mask white = transparent)
-     */
-    private fun combineImageWithMask(source: Bitmap, mask: Bitmap): Bitmap {
-        val result = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
-
-        val sourcePixels = IntArray(source.width * source.height)
-        val maskPixels = IntArray(mask.width * mask.height)
-
-        source.getPixels(sourcePixels, 0, source.width, 0, 0, source.width, source.height)
-        mask.getPixels(maskPixels, 0, mask.width, 0, 0, mask.width, mask.height)
-
-        for (i in sourcePixels.indices) {
-            val r = Color.red(sourcePixels[i])
-            val g = Color.green(sourcePixels[i])
-            val b = Color.blue(sourcePixels[i])
-
-            // Mask brightness - white = inpaint area = transparent alpha
-            val maskBrightness = Color.red(maskPixels[i])
-            val alpha = 255 - maskBrightness // Invert: white mask -> 0 alpha (transparent)
-
-            sourcePixels[i] = Color.argb(alpha, r, g, b)
-        }
-
-        result.setPixels(sourcePixels, 0, source.width, 0, 0, source.width, source.height)
-        return result
+        return WorkflowManager.injectLoraChain(maskedWorkflow, state.loraChain, WorkflowType.ITI_INPAINTING)
     }
 
     /**
@@ -2207,22 +2015,6 @@ class ImageToImageViewModel : BaseGenerationViewModel<ImageToImageUiState, Image
     }
 
     /**
-     * Stop listening for generation events.
-     * Note: We keep the generationViewModelRef if generation is still running,
-     * as the handler may still be called for completion events.
-     */
-    fun stopListening(generationViewModel: GenerationViewModel) {
-        generationViewModel.unregisterEventHandler(OWNER_ID)
-        // Only clear ref if no generation is active (handler was actually unregistered)
-        // If generation is running, the handler is kept and needs the ref
-        if (!generationViewModel.generationState.value.isGenerating) {
-            if (generationViewModelRef == generationViewModel) {
-                generationViewModelRef = null
-            }
-        }
-    }
-
-    /**
      * Handle generation events from the GenerationViewModel.
      */
     private fun handleGenerationEvent(event: GenerationEvent) {
@@ -2249,8 +2041,7 @@ class ImageToImageViewModel : BaseGenerationViewModel<ImageToImageUiState, Image
             is GenerationEvent.ConnectionLostDuringGeneration -> {
                 DebugLogger.w(TAG, "ConnectionLostDuringGeneration")
                 viewModelScope.launch {
-                    val message = applicationContext?.getString(R.string.msg_connection_lost_generation_may_continue)
-                        ?: "Connection lost. Will check for completion when reconnected."
+                    val message = connectionLostMessage()
                     _events.emit(ImageToImageEvent.ShowToastMessage(message))
                 }
                 // DON'T clear state - generation may still be running on server

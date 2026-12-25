@@ -24,12 +24,8 @@ data class WorkflowNode(
     var height: Float = 0f,
     var hasManualPosition: Boolean = false  // True if position was set manually (from JSON or drag)
 ) {
-    /** True if this node has any template input keys */
-    val hasTemplateVariables: Boolean get() = templateInputKeys.isNotEmpty()
     /** True if node is bypassed (mode=4) - execution skips this node but continues */
     val isBypassed: Boolean get() = mode == 4
-    /** True if node is muted (mode=2) - execution stops at this node */
-    val isMuted: Boolean get() = mode == 2
 }
 
 /**

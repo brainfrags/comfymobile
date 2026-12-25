@@ -5,18 +5,12 @@ import androidx.compose.ui.graphics.Path
 
 /**
  * Result of a routing computation.
- * Contains the Path for drawing plus metadata for potential future use.
+ * Contains the Path for drawing.
  */
 @Immutable
 data class RoutedPath(
     /**
      * The computed path ready for drawing.
      */
-    val path: Path,
-
-    /**
-     * Approximate total arc length of the path.
-     * Reserved for future use (e.g., custom segment animation).
-     */
-    val totalLength: Float = 0f
+    val path: Path
 )

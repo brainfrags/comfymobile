@@ -27,6 +27,7 @@ import sh.hnet.comfychair.model.WorkflowValues
 import sh.hnet.comfychair.storage.AppSettings
 import sh.hnet.comfychair.ui.components.shared.WorkflowItemBase
 import sh.hnet.comfychair.util.DebugLogger
+import sh.hnet.comfychair.util.GenerationMetadata
 import sh.hnet.comfychair.util.LoraChainManager
 import sh.hnet.comfychair.util.Obfuscator
 import sh.hnet.comfychair.util.SeasonalPrompts
@@ -184,6 +185,9 @@ class TextToImageViewModel : BaseGenerationViewModel<TextToImageUiState, TextToI
 
     override val initialState = TextToImageUiState()
 
+    override val eventOwnerId: String
+        get() = OWNER_ID
+
     // Constants
     companion object {
         private const val TAG = "TextToImage"
@@ -203,28 +207,17 @@ class TextToImageViewModel : BaseGenerationViewModel<TextToImageUiState, TextToI
             ConnectionManager.modelCache.collect { cache ->
                 _uiState.update { state ->
                     // Apply deferred selections first, then validate or fall back to first available
-                    val checkpoint = state.deferredCheckpoint?.takeIf { it in cache.checkpoints }
-                        ?: validateModelSelection(state.selectedCheckpoint, cache.checkpoints)
-                    val unet = state.deferredUnet?.takeIf { it in cache.unets }
-                        ?: validateModelSelection(state.selectedUnet, cache.unets)
-                    val vae = state.deferredVae?.takeIf { it in cache.vaes }
-                        ?: validateModelSelection(state.selectedVae, cache.vaes)
-                    val clip = state.deferredClip?.takeIf { it in cache.clips }
-                        ?: validateModelSelection(state.selectedClip, cache.clips)
-                    val clip1 = state.deferredClip1?.takeIf { it in cache.clips }
-                        ?: validateModelSelection(state.selectedClip1, cache.clips)
-                    val clip2 = state.deferredClip2?.takeIf { it in cache.clips }
-                        ?: validateModelSelection(state.selectedClip2, cache.clips)
-                    val clip3 = state.deferredClip3?.takeIf { it in cache.clips }
-                        ?: validateModelSelection(state.selectedClip3, cache.clips)
-                    val clip4 = state.deferredClip4?.takeIf { it in cache.clips }
-                        ?: validateModelSelection(state.selectedClip4, cache.clips)
-                    val textEncoder = state.deferredTextEncoder?.takeIf { it in cache.textEncoders }
-                        ?: validateModelSelection(state.selectedTextEncoder, cache.textEncoders)
-                    val latentUpscaleModel = state.deferredLatentUpscaleModel?.takeIf { it in cache.latentUpscaleModels }
-                        ?: validateModelSelection(state.selectedLatentUpscaleModel, cache.latentUpscaleModels)
-                    val loraName = state.deferredLoraName?.takeIf { it in cache.loras }
-                        ?: validateModelSelection(state.selectedLoraName, cache.loras)
+                    val checkpoint = resolveModel(state.deferredCheckpoint, state.selectedCheckpoint, cache.checkpoints)
+                    val unet = resolveModel(state.deferredUnet, state.selectedUnet, cache.unets)
+                    val vae = resolveModel(state.deferredVae, state.selectedVae, cache.vaes)
+                    val clip = resolveModel(state.deferredClip, state.selectedClip, cache.clips)
+                    val clip1 = resolveModel(state.deferredClip1, state.selectedClip1, cache.clips)
+                    val clip2 = resolveModel(state.deferredClip2, state.selectedClip2, cache.clips)
+                    val clip3 = resolveModel(state.deferredClip3, state.selectedClip3, cache.clips)
+                    val clip4 = resolveModel(state.deferredClip4, state.selectedClip4, cache.clips)
+                    val textEncoder = resolveModel(state.deferredTextEncoder, state.selectedTextEncoder, cache.textEncoders)
+                    val latentUpscaleModel = resolveModel(state.deferredLatentUpscaleModel, state.selectedLatentUpscaleModel, cache.latentUpscaleModels)
+                    val loraName = resolveModel(state.deferredLoraName, state.selectedLoraName, cache.loras)
 
                     state.copy(
                         availableCheckpoints = cache.checkpoints,
@@ -544,42 +537,80 @@ class TextToImageViewModel : BaseGenerationViewModel<TextToImageUiState, TextToI
         saveConfiguration()
     }
 
+    /**
+     * Use a picture's prompt and settings ("Reuse all" in the viewer): models, LoRAs, seed
+     * (fixed, not random), size, steps, CFG, sampler, scheduler, denoise. A model not on the
+     * server is left as it is. The workflow stays the current one.
+     */
+    fun applyGenerationMetadata(meta: GenerationMetadata) {
+        _uiState.update { s ->
+            // First name of [names] the server has (any, if the list is not loaded yet)
+            fun pick(names: List<String>, options: List<String>?, current: String): String {
+                val opts = options ?: emptyList()
+                return names.firstOrNull { opts.isEmpty() || it in opts } ?: current
+            }
+
+            // LoRAs: the workflow's own LoRA slot takes the one it offers, the rest go in the chain
+            val loraOptions = s.filteredLoras ?: s.availableLoras
+            var mandatory = s.selectedLoraName
+            var chainSource = meta.loras
+            if (s.capabilities.hasLoraName && meta.loras.isNotEmpty()) {
+                val m = meta.loras.firstOrNull { it.name == s.selectedLoraName }
+                    ?: meta.loras.firstOrNull { s.filteredLoras?.contains(it.name) == true }
+                if (m != null) {
+                    mandatory = m.name
+                    chainSource = meta.loras - m
+                }
+            }
+            val chain = chainSource
+                .filter { s.availableLoras.isEmpty() || it.name in s.availableLoras }
+                .map { LoraSelection(it.name, it.strength.toFloat().coerceIn(LoraSelection.MIN_STRENGTH, LoraSelection.MAX_STRENGTH)) }
+
+            s.copy(
+                positivePrompt = meta.positivePrompt ?: s.positivePrompt,
+                negativePrompt = meta.negativePrompt ?: s.negativePrompt,
+                selectedCheckpoint = pick(meta.models, s.filteredCheckpoints ?: s.availableCheckpoints, s.selectedCheckpoint),
+                selectedUnet = pick(meta.unets, s.filteredUnets ?: s.availableUnets, s.selectedUnet),
+                selectedVae = pick(meta.vaes, s.filteredVaes ?: s.availableVaes, s.selectedVae),
+                selectedLoraName = mandatory.takeIf { loraOptions.isEmpty() || it in loraOptions || it == s.selectedLoraName } ?: s.selectedLoraName,
+                loraChain = if (s.capabilities.hasLora) chain else s.loraChain,
+                width = meta.width?.toString() ?: s.width,
+                height = meta.height?.toString() ?: s.height,
+                steps = meta.steps?.toString() ?: s.steps,
+                cfg = meta.cfg?.toString() ?: s.cfg,
+                sampler = meta.sampler ?: s.sampler,
+                scheduler = meta.scheduler ?: s.scheduler,
+                denoise = meta.denoise?.toString() ?: s.denoise,
+                // Same seed as the picture
+                seed = meta.seed?.toString() ?: s.seed,
+                randomSeed = if (meta.seed != null) false else s.randomSeed,
+                widthError = null, heightError = null, stepsError = null, cfgError = null,
+                seedError = null, denoiseError = null
+            )
+        }
+        saveConfiguration()
+    }
+
     // Unified LoRA chain management
 
-    fun onAddLora() {
-        val state = _uiState.value
-        val newChain = LoraChainManager.addLora(state.loraChain, state.availableLoras)
-        if (newChain === state.loraChain) return // No change
+    private fun editLoraChain(edit: (TextToImageUiState, List<LoraSelection>) -> List<LoraSelection>) {
+        if (updateLoraChain({ it.loraChain }, { s, c -> s.copy(loraChain = c) }, edit)) saveConfiguration()
+    }
 
-        _uiState.value = state.copy(loraChain = newChain)
-        saveConfiguration()
+    fun onAddLora() {
+        editLoraChain { s, c -> LoraChainManager.addLora(c, s.availableLoras) }
     }
 
     fun onRemoveLora(index: Int) {
-        val state = _uiState.value
-        val newChain = LoraChainManager.removeLora(state.loraChain, index)
-        if (newChain === state.loraChain) return // No change
-
-        _uiState.value = state.copy(loraChain = newChain)
-        saveConfiguration()
+        editLoraChain { _, c -> LoraChainManager.removeLora(c, index) }
     }
 
     fun onLoraNameChange(index: Int, name: String) {
-        val state = _uiState.value
-        val newChain = LoraChainManager.updateLoraName(state.loraChain, index, name)
-        if (newChain === state.loraChain) return // No change
-
-        _uiState.value = state.copy(loraChain = newChain)
-        saveConfiguration()
+        editLoraChain { _, c -> LoraChainManager.updateLoraName(c, index, name) }
     }
 
     fun onLoraStrengthChange(index: Int, strength: Float) {
-        val state = _uiState.value
-        val newChain = LoraChainManager.updateLoraStrength(state.loraChain, index, strength)
-        if (newChain === state.loraChain) return // No change
-
-        _uiState.value = state.copy(loraChain = newChain)
-        saveConfiguration()
+        editLoraChain { _, c -> LoraChainManager.updateLoraStrength(c, index, strength) }
     }
 
     /**
@@ -665,20 +696,6 @@ class TextToImageViewModel : BaseGenerationViewModel<TextToImageUiState, TextToI
         }
     }
 
-    /**
-     * Stop listening for generation events.
-     * Note: We keep the generationViewModelRef if generation is still running,
-     * as the handler may still be called for completion events.
-     */
-    fun stopListening(generationViewModel: GenerationViewModel) {
-        generationViewModel.unregisterEventHandler(OWNER_ID)
-        if (!generationViewModel.generationState.value.isGenerating) {
-            if (generationViewModelRef == generationViewModel) {
-                generationViewModelRef = null
-            }
-        }
-    }
-
     private fun handleGenerationEvent(event: GenerationEvent) {
         when (event) {
             is GenerationEvent.PreviewImage -> {
@@ -702,8 +719,7 @@ class TextToImageViewModel : BaseGenerationViewModel<TextToImageUiState, TextToI
             is GenerationEvent.ConnectionLostDuringGeneration -> {
                 DebugLogger.w(TAG, "ConnectionLostDuringGeneration")
                 viewModelScope.launch {
-                    val message = applicationContext?.getString(R.string.msg_connection_lost_generation_may_continue)
-                        ?: "Connection lost. Will check for completion when reconnected."
+                    val message = connectionLostMessage()
                     _events.emit(TextToImageEvent.ShowToastMessage(message))
                 }
             }
@@ -1009,13 +1025,11 @@ class TextToImageViewModel : BaseGenerationViewModel<TextToImageUiState, TextToI
         // If workflow has ckpt_name placeholder, savedModel is a checkpoint
         // If workflow has unet_name placeholder, savedModel is a UNET
         val selectedCheckpoint = if (capabilities.hasCheckpointName) {
-            savedModel?.takeIf { it in cache.checkpoints }
-                ?: validateModelSelection("", cache.checkpoints)
+            resolveModel(savedModel, "", cache.checkpoints)
         } else ""
 
         val selectedUnet = if (capabilities.hasUnetName) {
-            savedModel?.takeIf { it in cache.unets }
-                ?: validateModelSelection("", cache.unets)
+            resolveModel(savedModel, "", cache.unets)
         } else ""
 
         _uiState.value = state.copy(
@@ -1044,24 +1058,15 @@ class TextToImageViewModel : BaseGenerationViewModel<TextToImageUiState, TextToI
             // Model selections - load into appropriate fields based on capabilities
             selectedCheckpoint = selectedCheckpoint,
             selectedUnet = selectedUnet,
-            selectedVae = savedVae?.takeIf { it in cache.vaes }
-                ?: validateModelSelection("", cache.vaes),
-            selectedClip = savedClip?.takeIf { it in cache.clips }
-                ?: validateModelSelection("", cache.clips),
-            selectedClip1 = savedClip1?.takeIf { it in cache.clips }
-                ?: validateModelSelection("", cache.clips),
-            selectedClip2 = savedClip2?.takeIf { it in cache.clips }
-                ?: validateModelSelection("", cache.clips),
-            selectedClip3 = savedClip3?.takeIf { it in cache.clips }
-                ?: validateModelSelection("", cache.clips),
-            selectedClip4 = savedClip4?.takeIf { it in cache.clips }
-                ?: validateModelSelection("", cache.clips),
-            selectedTextEncoder = savedTextEncoder?.takeIf { it in cache.textEncoders }
-                ?: validateModelSelection("", cache.textEncoders),
-            selectedLatentUpscaleModel = savedLatentUpscaleModel?.takeIf { it in cache.latentUpscaleModels }
-                ?: validateModelSelection("", cache.latentUpscaleModels),
-            selectedLoraName = savedLoraName?.takeIf { it in cache.loras }
-                ?: validateModelSelection("", cache.loras),
+            selectedVae = resolveModel(savedVae, "", cache.vaes),
+            selectedClip = resolveModel(savedClip, "", cache.clips),
+            selectedClip1 = resolveModel(savedClip1, "", cache.clips),
+            selectedClip2 = resolveModel(savedClip2, "", cache.clips),
+            selectedClip3 = resolveModel(savedClip3, "", cache.clips),
+            selectedClip4 = resolveModel(savedClip4, "", cache.clips),
+            selectedTextEncoder = resolveModel(savedTextEncoder, "", cache.textEncoders),
+            selectedLatentUpscaleModel = resolveModel(savedLatentUpscaleModel, "", cache.latentUpscaleModels),
+            selectedLoraName = resolveModel(savedLoraName, "", cache.loras),
 
             // Deferred values - applied when model cache updates
             deferredCheckpoint = if (capabilities.hasCheckpointName) savedModel else null,
@@ -1148,20 +1153,6 @@ class TextToImageViewModel : BaseGenerationViewModel<TextToImageUiState, TextToI
             }
         } ?: run {
             DebugLogger.e(TAG, "saveToGallery: Failed to create media URI")
-            onResult(false)
-        }
-    }
-
-    fun saveToUri(uri: Uri, onResult: (success: Boolean) -> Unit) {
-        val ctx = applicationContext ?: run { onResult(false); return }
-        val bitmap = _uiState.value.previewBitmap ?: run { onResult(false); return }
-
-        try {
-            ctx.contentResolver.openOutputStream(uri)?.use { outputStream ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, outputStream)
-            }
-            onResult(true)
-        } catch (e: IOException) {
             onResult(false)
         }
     }

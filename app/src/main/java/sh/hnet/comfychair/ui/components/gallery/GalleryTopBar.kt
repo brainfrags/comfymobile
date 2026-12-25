@@ -17,12 +17,14 @@ import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.AutoAwesomeMosaic
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.LibraryAdd
 import androidx.compose.material.icons.filled.RemoveCircleOutline
@@ -31,7 +33,7 @@ import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SwapHoriz
-import androidx.compose.material.icons.filled.Slideshow
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.filled.ViewComfy
 import androidx.compose.material.icons.filled.Visibility
@@ -74,7 +76,8 @@ class GalleryTopBarDialogs(
     val onAddToAlbum: () -> Unit,
     val onEditAlbum: () -> Unit,
     val onDeleteForever: () -> Unit,
-    val onEmptyTrash: () -> Unit
+    val onEmptyTrash: () -> Unit,
+    val onSyncWithPc: () -> Unit
 )
 
 /**
@@ -87,7 +90,6 @@ fun GalleryTopBar(
     uiState: GalleryUiState,
     viewModel: GalleryViewModel,
     dialogs: GalleryTopBarDialogs,
-    onSlideshow: () -> Unit,
     onNavigateToSettings: () -> Unit,
     onLogout: () -> Unit
 ) {
@@ -116,25 +118,27 @@ fun GalleryTopBar(
             when {
                 uiState.isSelectionMode -> SelectionActions(uiState, viewModel, dialogs)
                 uiState.section == GallerySection.TRASH -> {
-                    IconButton(onClick = dialogs.onEmptyTrash, enabled = uiState.items.isNotEmpty()) {
-                        Icon(Icons.Default.DeleteSweep, contentDescription = stringResource(R.string.gallery_empty_trash))
+                    // Moving, deleting and folders only while connected to the PC (read-only otherwise)
+                    if (uiState.canEditFiles) {
+                        IconButton(onClick = dialogs.onEmptyTrash, enabled = uiState.items.isNotEmpty()) {
+                            Icon(Icons.Default.DeleteSweep, contentDescription = stringResource(R.string.gallery_empty_trash))
+                        }
                     }
                     SelectButton(viewModel, enabled = uiState.items.isNotEmpty())
                 }
                 uiState.isAlbumList -> {
                     AlbumListMenu(uiState, viewModel)
-                    IconButton(onClick = dialogs.onNewAlbum) {
-                        Icon(Icons.Default.CreateNewFolder, contentDescription = stringResource(R.string.gallery_new_album))
+                    if (uiState.canEditFiles) {
+                        IconButton(onClick = dialogs.onNewAlbum) {
+                            Icon(Icons.Default.CreateNewFolder, contentDescription = stringResource(R.string.gallery_new_album))
+                        }
                     }
                 }
                 else -> {
-                    // Sort, view mode and slideshow each have a button of their own
+                    // Sort and view mode each have a button of their own
                     ItemSortMenu(uiState.sortOrder, viewModel::setSortOrder)
                     ViewModeMenu(uiState.viewMode, viewModel::setViewMode)
-                    IconButton(onClick = onSlideshow, enabled = uiState.items.isNotEmpty()) {
-                        Icon(Icons.Default.Slideshow, contentDescription = stringResource(R.string.gallery_slideshow))
-                    }
-                    if (uiState.isInAlbum) {
+                    if (uiState.isInAlbum && uiState.canEditFiles) {
                         IconButton(onClick = dialogs.onEditAlbum) {
                             Icon(Icons.Default.Edit, contentDescription = stringResource(R.string.gallery_edit_album))
                         }
@@ -147,16 +151,26 @@ fun GalleryTopBar(
                 AppMenuDropdown(
                     onNavigate = onNavigateToSettings,
                     onLogout = onLogout,
-                    // Clean up duplicates (output folder itself vs its folders); not in the trash
-                    extraItems = if (uiState.section == GallerySection.TRASH) null else { close ->
+                    extraItems = { close ->
                         DropdownMenuItem(
-                            text = { Text(stringResource(R.string.gallery_clean_duplicates)) },
+                            text = { Text(stringResource(R.string.gallery_sync_pc)) },
                             onClick = {
                                 close()
-                                viewModel.findDuplicates()
+                                dialogs.onSyncWithPc()
                             },
-                            leadingIcon = { Icon(Icons.Default.CleaningServices, contentDescription = null) }
+                            leadingIcon = { Icon(Icons.Default.Sync, contentDescription = null) }
                         )
+                        // Clean up duplicates (output folder itself vs its folders); not in the trash
+                        if (uiState.section != GallerySection.TRASH && uiState.canEditFiles) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.gallery_clean_duplicates)) },
+                                onClick = {
+                                    close()
+                                    viewModel.findDuplicates()
+                                },
+                                leadingIcon = { Icon(Icons.Default.CleaningServices, contentDescription = null) }
+                            )
+                        }
                     }
                 )
             }
@@ -164,7 +178,7 @@ fun GalleryTopBar(
     )
 }
 
-/** Move mode on/off: tap an image, then move it with the arrows on it. */
+/** Move mode on/off: hold an image and drag it to its new place. */
 @Composable
 private fun MoveModeButton(isOn: Boolean, onToggle: () -> Unit) {
     IconButton(
@@ -195,7 +209,8 @@ private fun SelectionActions(uiState: GalleryUiState, viewModel: GalleryViewMode
         )
     }
     if (uiState.section == GallerySection.TRASH) {
-        // Trash: restore or delete for good
+        // Trash: restore or delete for good (only while connected to the PC)
+        if (!uiState.canEditFiles) return
         IconButton(onClick = viewModel::restoreSelected) {
             Icon(Icons.Default.RestoreFromTrash, contentDescription = stringResource(R.string.gallery_restore))
         }
@@ -208,15 +223,18 @@ private fun SelectionActions(uiState: GalleryUiState, viewModel: GalleryViewMode
         }
         return
     }
-    IconButton(onClick = viewModel::deleteSelected) {
-        Icon(
-            Icons.Default.Delete,
-            contentDescription = stringResource(R.string.button_delete_history_item),
-            tint = MaterialTheme.colorScheme.error
-        )
-    }
-    IconButton(onClick = dialogs.onAddToAlbum) {
-        Icon(Icons.Default.LibraryAdd, contentDescription = stringResource(R.string.gallery_add_to_album))
+    // Delete / put in an album only while connected to the PC (read-only otherwise)
+    if (uiState.canEditFiles) {
+        IconButton(onClick = viewModel::deleteSelected) {
+            Icon(
+                Icons.Default.Delete,
+                contentDescription = stringResource(R.string.button_delete_history_item),
+                tint = MaterialTheme.colorScheme.error
+            )
+        }
+        IconButton(onClick = dialogs.onAddToAlbum) {
+            Icon(Icons.Default.LibraryAdd, contentDescription = stringResource(R.string.gallery_add_to_album))
+        }
     }
     val album = uiState.selectedAlbum
     if (uiState.isInAlbum && album != null) {
@@ -225,8 +243,10 @@ private fun SelectionActions(uiState: GalleryUiState, viewModel: GalleryViewMode
                 Icon(Icons.Default.Wallpaper, contentDescription = stringResource(R.string.gallery_set_cover))
             }
         }
-        IconButton(onClick = { viewModel.removeSelectedFromAlbum(album.id) }) {
-            Icon(Icons.Default.RemoveCircleOutline, contentDescription = stringResource(R.string.gallery_remove_from_album))
+        if (uiState.canEditFiles) {
+            IconButton(onClick = { viewModel.removeSelectedFromAlbum(album.id) }) {
+                Icon(Icons.Default.RemoveCircleOutline, contentDescription = stringResource(R.string.gallery_remove_from_album))
+            }
         }
     }
     IconButton(onClick = { viewModel.saveSelectedToGallery(context) }) {
@@ -373,7 +393,9 @@ private val GalleryViewMode.icon: ImageVector
         GalleryViewMode.GRID_2 -> Icons.Default.GridView
         GalleryViewMode.GRID_3 -> Icons.Default.Apps
         GalleryViewMode.GRID_4 -> Icons.Default.ViewComfy
+        GalleryViewMode.GRID_6 -> Icons.Default.GridOn
         GalleryViewMode.MASONRY -> Icons.Default.Dashboard
+        GalleryViewMode.MASONRY_4 -> Icons.Default.AutoAwesomeMosaic
         GalleryViewMode.SINGLE -> Icons.Default.ViewAgenda
     }
 
@@ -382,6 +404,8 @@ private val GalleryViewMode.label: Int
         GalleryViewMode.GRID_2 -> R.string.gallery_view_grid_2
         GalleryViewMode.GRID_3 -> R.string.gallery_view_grid_3
         GalleryViewMode.GRID_4 -> R.string.gallery_view_grid_4
+        GalleryViewMode.GRID_6 -> R.string.gallery_view_grid_6
         GalleryViewMode.MASONRY -> R.string.gallery_view_masonry
+        GalleryViewMode.MASONRY_4 -> R.string.gallery_view_masonry_4
         GalleryViewMode.SINGLE -> R.string.gallery_view_single
     }

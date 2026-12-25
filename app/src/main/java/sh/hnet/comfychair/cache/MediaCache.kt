@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
-import androidx.core.content.FileProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -141,23 +140,11 @@ object MediaCache {
         if (!enabled) {
             // Switching TO disk-first: clear in-memory caches
             // Gallery content is fetched from server on-demand, no migration needed
-            bitmapCache.evictAll()
-            videoCache.evictAll()
-            videoUriCache.clear()
-            videoDimensionsCache.clear()
-            prefetchQueue.clear()
-            inProgressKeys.clear()
-            completionCallbacks.clear()
+            clearMemory()
         } else {
             // Switching TO memory-first (privacy mode): clear disk cache
             // This ensures no gallery data persists on disk when user chooses memory-first
-            applicationContext?.let { context ->
-                try {
-                    getDiskCacheDir(context).deleteRecursively()
-                } catch (_: Exception) {
-                    // Ignore deletion failures
-                }
-            }
+            deleteDiskCache()
         }
 
         isMemoryFirstMode = enabled
@@ -201,6 +188,17 @@ object MediaCache {
         }
         if (bitmap != null && isMemoryFirstMode) bitmapCache.put(keyStr, bitmap, priority)
         return bitmap
+    }
+
+    /** Delete the whole disk cache (failures are ignored). */
+    private fun deleteDiskCache() {
+        applicationContext?.let { context ->
+            try {
+                getDiskCacheDir(context).deleteRecursively()
+            } catch (_: Exception) {
+                // Ignore deletion failures
+            }
+        }
     }
 
     /**
@@ -444,31 +442,44 @@ object MediaCache {
         }
 
         // Merge approach: remove outdated requests, keep existing ones in range
+        mergePrefetches(desiredPrefetches)
+    }
+
+    /**
+     * Make the prefetch queue match [desired] (key string -> item and priority): requests no
+     * longer wanted are removed, ones already queued are kept as they are, and the rest are
+     * added unless they are being fetched right now.
+     */
+    private fun mergePrefetches(desired: MutableMap<String, Pair<PrefetchItem, PrefetchPriority>>) {
         val iterator = prefetchQueue.iterator()
         while (iterator.hasNext()) {
             val request = iterator.next()
             val keyStr = request.key.keyString
-            if (!desiredPrefetches.containsKey(keyStr)) {
+            if (!desired.containsKey(keyStr)) {
                 // Remove item no longer in desired range
                 iterator.remove()
             } else {
                 // Item already queued - remove from desired to avoid re-adding
-                desiredPrefetches.remove(keyStr)
+                desired.remove(keyStr)
             }
         }
 
         // Add only new prefetch requests
-        for ((_, itemAndPriority) in desiredPrefetches) {
+        for ((keyStr, itemAndPriority) in desired) {
+            // Skip if already in progress
+            if (inProgressKeys.contains(keyStr)) continue
             val (item, priority) = itemAndPriority
-            prefetchQueue.offer(PrefetchRequest(
-                key = item.key,
-                isVideo = item.isVideo,
-                subfolder = item.subfolder,
-                type = item.type,
-                priority = priority
-            ))
+            prefetchQueue.offer(item.toRequest(priority))
         }
     }
+
+    private fun PrefetchItem.toRequest(priority: PrefetchPriority) = PrefetchRequest(
+        key = key,
+        isVideo = isVideo,
+        subfolder = subfolder,
+        type = type,
+        priority = priority
+    )
 
     /**
      * Initial prefetch for gallery startup.
@@ -478,13 +489,7 @@ object MediaCache {
         for (item in items) {
             val keyStr = item.key.keyString
             if (!isCached(item.key, item.isVideo) && !inProgressKeys.contains(keyStr)) {
-                prefetchQueue.offer(PrefetchRequest(
-                    key = item.key,
-                    isVideo = item.isVideo,
-                    subfolder = item.subfolder,
-                    type = item.type,
-                    priority = PrefetchPriority.ADJACENT
-                ))
+                prefetchQueue.offer(item.toRequest(PrefetchPriority.ADJACENT))
             }
         }
     }
@@ -579,11 +584,7 @@ object MediaCache {
         client: ComfyUIClient,
         priority: Int
     ): Bitmap? {
-        val bitmap = suspendCancellableCoroutine { continuation ->
-            client.fetchImage(key.filename, subfolder, type) { bmp, _ ->
-                continuation.resume(bmp)
-            }
-        }
+        val bitmap = downloadImage(client, key, subfolder, type)
 
         bitmap?.let {
             bitmapCache.put(key.keyString, it, priority)
@@ -610,11 +611,7 @@ object MediaCache {
 
         if (videoBytes == null) {
             // Fetch video bytes
-            videoBytes = suspendCancellableCoroutine { continuation ->
-                client.fetchVideo(key.filename, subfolder, type) { bytes, _ ->
-                    continuation.resume(bytes)
-                }
-            }
+            videoBytes = downloadVideo(client, key, subfolder, type)
 
             // Cache the video bytes
             videoBytes?.let { videoCache.put(keyStr, it, PriorityLruCache.PRIORITY_DEFAULT) }
@@ -642,11 +639,7 @@ object MediaCache {
         client: ComfyUIClient,
         context: Context
     ): Bitmap? {
-        val bitmap = suspendCancellableCoroutine { continuation ->
-            client.fetchImage(key.filename, subfolder, type) { bmp, _ ->
-                continuation.resume(bmp)
-            }
-        }
+        val bitmap = downloadImage(client, key, subfolder, type)
 
         // Write to disk cache (don't keep in memory)
         bitmap?.let { writeBitmapToDisk(context, key, it) }
@@ -664,11 +657,7 @@ object MediaCache {
         val keyStr = key.keyString
 
         // Fetch video bytes
-        val videoBytes = suspendCancellableCoroutine<ByteArray?> { continuation ->
-            client.fetchVideo(key.filename, subfolder, type) { bytes, _ ->
-                continuation.resume(bytes)
-            }
-        } ?: return null
+        val videoBytes = downloadVideo(client, key, subfolder, type) ?: return null
 
         // Write video to disk cache
         writeVideoToDisk(context, key, videoBytes)
@@ -677,6 +666,22 @@ object MediaCache {
         val (_, thumbnail) = extractVideoData(keyStr, videoBytes, context)
         return thumbnail
     }
+
+    /** Download an image from the server (null if that failed). */
+    private suspend fun downloadImage(client: ComfyUIClient, key: MediaCacheKey, subfolder: String, type: String): Bitmap? =
+        suspendCancellableCoroutine { continuation ->
+            client.fetchImage(key.filename, subfolder, type) { bmp, _ ->
+                continuation.resume(bmp)
+            }
+        }
+
+    /** Download a video's bytes from the server (null if that failed). */
+    private suspend fun downloadVideo(client: ComfyUIClient, key: MediaCacheKey, subfolder: String, type: String): ByteArray? =
+        suspendCancellableCoroutine { continuation ->
+            client.fetchVideo(key.filename, subfolder, type) { bytes, _ ->
+                continuation.resume(bytes)
+            }
+        }
 
     // Full-size image operations
 
@@ -717,14 +722,7 @@ object MediaCache {
             }
 
             return withContext(Dispatchers.IO) {
-                val bitmap = suspendCancellableCoroutine { continuation ->
-                    client.fetchImage(key.filename, subfolder, type) { bmp, _ ->
-                        continuation.resume(bmp)
-                    }
-                }
-
-                bitmap?.let { bitmapCache.put(key.keyString, it, priority) }
-                bitmap
+                fetchImageBitmap(key, subfolder, type, client, priority)
             }
         } else {
             // Disk-first: check disk cache first, fetch and save to disk if not found
@@ -741,14 +739,7 @@ object MediaCache {
                 }
 
                 DebugLogger.d(TAG, "fetchImage: ${key.keyString} -> fetching from server")
-                val bitmap = suspendCancellableCoroutine { continuation ->
-                    client.fetchImage(key.filename, subfolder, type) { bmp, _ ->
-                        continuation.resume(bmp)
-                    }
-                }
-
-                bitmap?.let { writeBitmapToDisk(context, key, it) }
-                bitmap
+                fetchImageBitmapDiskFirst(key, subfolder, type, client, context)
             }
         }
     }
@@ -802,11 +793,7 @@ object MediaCache {
             }
 
             return withContext(Dispatchers.IO) {
-                val bytes = suspendCancellableCoroutine { continuation ->
-                    client.fetchVideo(key.filename, subfolder, type) { videoBytes, _ ->
-                        continuation.resume(videoBytes)
-                    }
-                }
+                val bytes = downloadVideo(client, key, subfolder, type)
 
                 bytes?.let { videoCache.put(key.keyString, it, PriorityLruCache.PRIORITY_DEFAULT) }
                 bytes
@@ -826,11 +813,7 @@ object MediaCache {
                 }
 
                 DebugLogger.d(TAG, "fetchVideoBytes: ${key.keyString} -> fetching from server")
-                val bytes = suspendCancellableCoroutine { continuation ->
-                    client.fetchVideo(key.filename, subfolder, type) { videoBytes, _ ->
-                        continuation.resume(videoBytes)
-                    }
-                }
+                val bytes = downloadVideo(client, key, subfolder, type)
 
                 bytes?.let { writeVideoToDisk(context, key, it) }
                 bytes
@@ -866,7 +849,7 @@ object MediaCache {
         // Permanent local copy: play it directly
         localFile(key)?.let { file ->
             try {
-                return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                return fileProviderUri(context, file)
             } catch (_: Exception) {
                 // Fall through to cache
             }
@@ -881,14 +864,8 @@ object MediaCache {
             return withContext(Dispatchers.IO) {
                 try {
                     // Create temp file for playback
-                    val tempFile = File(context.cacheDir, "playback_${keyStr.hashCode()}.mp4")
-                    tempFile.writeBytes(bytes)
-
-                    val uri = FileProvider.getUriForFile(
-                        context,
-                        "${context.packageName}.fileprovider",
-                        tempFile
-                    )
+                    val tempFile = writePlaybackFile(context, keyStr, bytes)
+                    val uri = fileProviderUri(context, tempFile)
 
                     // Cache the URI for future use
                     videoUriCache[keyStr] = uri
@@ -902,13 +879,7 @@ object MediaCache {
             return withContext(Dispatchers.IO) {
                 try {
                     val file = getDiskCacheFile(context, key, true)
-                    if (file.exists()) {
-                        FileProvider.getUriForFile(
-                            context,
-                            "${context.packageName}.fileprovider",
-                            file
-                        )
-                    } else null
+                    if (file.exists()) fileProviderUri(context, file) else null
                 } catch (_: Exception) {
                     null
                 }
@@ -980,35 +951,8 @@ object MediaCache {
             }
         }
 
-        // Remove outdated requests from queue (items no longer in desired range)
-        val iterator = prefetchQueue.iterator()
-        while (iterator.hasNext()) {
-            val request = iterator.next()
-            val keyStr = request.key.keyString
-            if (!desiredPrefetches.containsKey(keyStr)) {
-                iterator.remove()
-            } else {
-                // Item already queued - remove from desired to avoid re-adding
-                desiredPrefetches.remove(keyStr)
-            }
-        }
-
-        // Add new prefetch requests
-        for ((keyStr, itemAndPriority) in desiredPrefetches) {
-            val (item, priority) = itemAndPriority
-            // Skip if already in progress
-            if (inProgressKeys.contains(keyStr)) {
-                continue
-            }
-
-            prefetchQueue.offer(PrefetchRequest(
-                key = item.key,
-                isVideo = item.isVideo,
-                subfolder = item.subfolder,
-                type = item.type,
-                priority = priority
-            ))
-        }
+        // Remove outdated requests from queue (items no longer in desired range), add new ones
+        mergePrefetches(desiredPrefetches)
     }
 
     /**
@@ -1156,6 +1100,14 @@ object MediaCache {
      * Clear all caches (memory and disk).
      */
     fun clearAll() {
+        clearMemory()
+
+        // Also clear disk cache
+        deleteDiskCache()
+    }
+
+    /** Drop everything held in memory, and all queued and running prefetches. */
+    private fun clearMemory() {
         bitmapCache.evictAll()
         videoCache.evictAll()
         videoUriCache.clear()
@@ -1163,15 +1115,6 @@ object MediaCache {
         prefetchQueue.clear()
         inProgressKeys.clear()
         completionCallbacks.clear()
-
-        // Also clear disk cache
-        applicationContext?.let { context ->
-            try {
-                getDiskCacheDir(context).deleteRecursively()
-            } catch (_: Exception) {
-                // Ignore deletion failures
-            }
-        }
     }
 
     /**
@@ -1188,15 +1131,7 @@ object MediaCache {
         completionCallbacks.clear()
 
         // In disk-first mode, also clear disk cache
-        if (!isMemoryFirstMode) {
-            applicationContext?.let { context ->
-                try {
-                    getDiskCacheDir(context).deleteRecursively()
-                } catch (_: Exception) {
-                    // Ignore deletion failures
-                }
-            }
-        }
+        if (!isMemoryFirstMode) deleteDiskCache()
     }
 
     /**
@@ -1207,13 +1142,7 @@ object MediaCache {
      */
     fun reset() {
         // Only clear memory caches, NOT disk cache (needed for offline mode)
-        bitmapCache.evictAll()
-        videoCache.evictAll()
-        videoUriCache.clear()
-        videoDimensionsCache.clear()
-        prefetchQueue.clear()
-        inProgressKeys.clear()
-        completionCallbacks.clear()
+        clearMemory()
 
         applicationContext = null
         isPrefetchWorkersStarted = false

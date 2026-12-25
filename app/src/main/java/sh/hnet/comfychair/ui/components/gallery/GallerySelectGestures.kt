@@ -39,13 +39,11 @@ class DragSelectState {
  * - Tap an item: [onTap]
  * - Long-press an item to select it (or unselect it if already selected); long-press and
  *   drag selects every item between the first and the current one
- * - In move mode only taps (it has its own arrows), so moving and selecting don't mix
  *
  * @param keyAt Returns the item key under a position in the grid, or null
  * @param keys Current item keys in display order
  * @param selection Current selection
  * @param isSelectionMode Whether selection mode is on
- * @param isMoveMode Whether move mode is on (long presses do nothing)
  */
 fun Modifier.gallerySelectGestures(
     state: DragSelectState,
@@ -55,7 +53,6 @@ fun Modifier.gallerySelectGestures(
     keys: () -> List<String>,
     selection: () -> Set<String>,
     isSelectionMode: () -> Boolean,
-    isMoveMode: () -> Boolean,
     onTap: (String) -> Unit,
     onSelectionChange: (Set<String>) -> Unit
 ): Modifier = pointerInput(Unit) {
@@ -70,12 +67,6 @@ fun Modifier.gallerySelectGestures(
         onSelectionChange(state.baseSelection + range)
     }
     state.update = ::extendTo
-
-    fun autoScrollSpeedAt(y: Float): Float = when {
-        y > size.height - edgeThreshold -> y - (size.height - edgeThreshold)
-        y < edgeThreshold -> -(edgeThreshold - y)
-        else -> 0f
-    }
 
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
@@ -96,8 +87,7 @@ fun Modifier.gallerySelectGestures(
             return@awaitEachGesture
         }
 
-        // Long press (nothing in move mode)
-        if (isMoveMode()) return@awaitEachGesture
+        // Long press
         val key = keyAt(down.position) ?: return@awaitEachGesture
         val index = keys().indexOf(key)
         if (index < 0) return@awaitEachGesture
@@ -125,7 +115,7 @@ fun Modifier.gallerySelectGestures(
                 }
                 change.consume()
                 if (state.anchorIndex >= 0) {
-                    state.autoScrollSpeed = autoScrollSpeedAt(change.position.y)
+                    state.autoScrollSpeed = edgeScrollSpeed(change.position.y, size.height, edgeThreshold)
                     extendTo(change.position)
                 }
             }

@@ -1,5 +1,14 @@
 package sh.hnet.comfychair.ui.screens
 
+import sh.hnet.comfychair.ui.components.generate.PromptPresetButton
+import sh.hnet.comfychair.ui.components.generate.PromptPresetDialogs
+import sh.hnet.comfychair.ui.components.generate.PromptPresetEffects
+import sh.hnet.comfychair.ui.components.generate.clearQueueWithToast
+import sh.hnet.comfychair.ui.components.generate.handleGenerationResult
+import sh.hnet.comfychair.ui.components.generate.openGalleryItemInViewer
+import sh.hnet.comfychair.ui.components.generate.openWorkflowEditor
+import sh.hnet.comfychair.ui.components.generate.rememberExpandPrompt
+import sh.hnet.comfychair.ui.components.generate.rememberPromptSpellCheckEnabled
 import sh.hnet.comfychair.ui.components.generate.ratioOf
 import sh.hnet.comfychair.ui.components.generate.WorkflowSplitDropdown
 import sh.hnet.comfychair.ui.components.generate.SmallActionIcon
@@ -89,7 +98,6 @@ import sh.hnet.comfychair.ui.components.AppMenuDropdown
 import sh.hnet.comfychair.ui.theme.Dimensions
 import sh.hnet.comfychair.storage.AppSettings
 import sh.hnet.comfychair.ui.components.GenerationButton
-import sh.hnet.comfychair.ui.components.GenerationProgressBar
 import sh.hnet.comfychair.ui.components.PromptLibraryDialog
 import sh.hnet.comfychair.ui.components.PromptPresetDialog
 import sh.hnet.comfychair.ui.components.shared.PromptPresetDropdown
@@ -106,7 +114,6 @@ import sh.hnet.comfychair.viewmodel.PromptPresetViewModel
 import sh.hnet.comfychair.viewmodel.TextToVideoEvent
 import sh.hnet.comfychair.viewmodel.TextToVideoViewModel
 import sh.hnet.comfychair.viewmodel.MediaViewerItem
-import sh.hnet.comfychair.ui.components.generate.WorkflowChip
 import sh.hnet.comfychair.ui.components.generate.RecentResultsStrip
 import sh.hnet.comfychair.ui.components.generate.ModeMenuButton
 
@@ -136,27 +143,13 @@ fun TextToVideoScreen(
 
     // Check offline mode
     val isOfflineMode = remember { AppSettings.isOfflineMode(context) }
-    var spellCheckEnabled by remember { mutableStateOf(AppSettings.isPromptSpellCheckEnabled(context)) }
-    var promptExpandEnabled by remember { mutableStateOf(AppSettings.isPromptExpandEnabled(context)) }
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                spellCheckEnabled = AppSettings.isPromptSpellCheckEnabled(context)
-                promptExpandEnabled = AppSettings.isPromptExpandEnabled(context)
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
+    val spellCheckEnabled = rememberPromptSpellCheckEnabled()
     val positivePromptTransformation = rememberSpellCheckVisualTransformation(
         text = uiState.positivePrompt,
         enabled = spellCheckEnabled
     )
-    val imeHeight = WindowInsets.ime.getBottom(LocalDensity.current)
-    var prevImeHeight by remember { mutableStateOf(imeHeight) }
-    SideEffect { prevImeHeight = imeHeight }
     var promptFocused by remember { mutableStateOf(false) }
-    val expandPrompt = promptFocused && imeHeight > 0 && imeHeight >= prevImeHeight
+    val expandPrompt = rememberExpandPrompt(promptFocused)
 
     var showOptionsSheet by remember { mutableStateOf(false) }
 
@@ -194,19 +187,6 @@ fun TextToVideoScreen(
         }
     }
 
-    // Refresh presets when screen resumes (catches external changes from Media Viewer)
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                presetViewModel.refreshPresets()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
-    }
-
     // Register event handler when screen is active
     DisposableEffect(Unit) {
         textToVideoViewModel.startListening(generationViewModel)
@@ -240,25 +220,12 @@ fun TextToVideoScreen(
         }
     }
 
-    // Preset event handling
-    LaunchedEffect(Unit) {
-        presetViewModel.events.collect { event ->
-            when (event) {
-                is PromptPresetEvent.PresetApplied -> {
-                    textToVideoViewModel.onPositivePromptChange(event.prompt)
-                }
-                is PromptPresetEvent.ShowToast -> {
-                    Toast.makeText(context, context.getString(event.messageResId), Toast.LENGTH_SHORT).show()
-                }
-                is PromptPresetEvent.MaxFavoritesReached -> {
-                    Toast.makeText(context, context.getString(R.string.prompt_preset_max_favorites), Toast.LENGTH_SHORT).show()
-                }
-                is PromptPresetEvent.ResetPrompt -> {
-                    textToVideoViewModel.resetPromptToDefault()
-                }
-            }
-        }
-    }
+    // Preset refresh on resume + preset event handling
+    PromptPresetEffects(
+        presetViewModel = presetViewModel,
+        onPresetApplied = { textToVideoViewModel.onPositivePromptChange(it) },
+        onResetPrompt = { textToVideoViewModel.resetPromptToDefault() }
+    )
 
     // ---------- Pieces ----------
 
@@ -283,14 +250,7 @@ fun TextToVideoScreen(
             ContentType.VIDEO,
             front = front
         ) { success, promptId, errorMessage ->
-            if (success && promptId != null) AlbumRepository.addPromptToCurrent(promptId)
-            if (!success) {
-                Toast.makeText(
-                    context,
-                    errorMessage ?: context.getString(R.string.error_generation_failed),
-                    Toast.LENGTH_LONG
-                ).show()
-            }
+            handleGenerationResult(context, success, promptId, errorMessage)
         }
     }
 
@@ -368,19 +328,7 @@ fun TextToVideoScreen(
             }
             RecentResultsStrip(
                 selectedKey = null,
-                onSelect = { item ->
-                    context.startActivity(
-                        MediaViewerActivity.createPreviewIntent(
-                            context = context,
-                            hostname = generationViewModel.getHostname(),
-                            port = generationViewModel.getPort(),
-                            bitmap = null,
-                            filename = item.filename,
-                            subfolder = item.subfolder,
-                            type = item.type
-                        )
-                    )
-                },
+                onSelect = { item -> openGalleryItemInViewer(context, generationViewModel, item) },
                 showGalleryButton = false,
                 album = currentAlbum
             )
@@ -396,17 +344,7 @@ fun TextToVideoScreen(
                 onFocusChanged = { promptFocused = it },
                 autoCorrect = spellCheckEnabled,
                 visualTransformation = positivePromptTransformation,
-                presetButton = {
-                    PromptPresetDropdown(
-                        favorites = presetUiState.favorites,
-                        activePresetId = presetUiState.activePresetId,
-                        currentPromptIsEmpty = uiState.positivePrompt.isEmpty(),
-                        onPresetSelected = { presetViewModel.onPresetSelected(it) },
-                        onOpenLibrary = { presetViewModel.showLibrary() },
-                        onSaveCurrentPrompt = { presetViewModel.showSaveDialog(uiState.positivePrompt) },
-                        onResetPrompt = { presetViewModel.resetPrompt() }
-                    )
-                }
+                presetButton = { PromptPresetButton(presetViewModel, presetUiState, uiState.positivePrompt) }
             )
         },
         generateRow = {
@@ -421,14 +359,7 @@ fun TextToVideoScreen(
                     onGenerate = { generate(front = false) },
                     onCancelCurrent = { generationViewModel.cancelGeneration { } },
                     onAddToFrontOfQueue = { generate(front = true) },
-                    onClearQueue = {
-                        generationViewModel.getClient()?.clearQueue { success ->
-                            val messageRes = if (success) R.string.msg_queue_cleared_success else R.string.error_queue_clear
-                            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                Toast.makeText(context, context.getString(messageRes), Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    },
+                    onClearQueue = { clearQueueWithToast(context, generationViewModel) },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -446,13 +377,7 @@ fun TextToVideoScreen(
                 UnifiedCallbacks(
                     onWorkflowChange = textToVideoViewModel::onWorkflowChange,
                     onViewWorkflow = {
-                        val workflowId = uiState.availableWorkflows
-                            .find { it.name == uiState.selectedWorkflow }?.id
-                        if (workflowId != null) {
-                            context.startActivity(
-                                WorkflowEditorActivity.createIntent(context, workflowId)
-                            )
-                        }
+                        openWorkflowEditor(context, uiState.availableWorkflows.find { it.name == uiState.selectedWorkflow }?.id)
                     },
                     onNegativePromptChange = textToVideoViewModel::onNegativePromptChange,
                     // Single-model patterns
@@ -516,36 +441,6 @@ fun TextToVideoScreen(
         }
     }
 
-    // Prompt Library Dialog
-    if (presetUiState.showLibrarySideSheet) {
-        PromptLibraryDialog(
-            presets = presetViewModel.getFilteredPresets(),
-            availableTags = presetUiState.availableTags,
-            searchQuery = presetUiState.searchQuery,
-            selectedTags = presetUiState.selectedTags,
-            filterFavoritesOnly = presetUiState.filterFavoritesOnly,
-            activePresetId = presetUiState.activePresetId,
-            onSearchQueryChange = { presetViewModel.onSearchQueryChange(it) },
-            onTagToggle = { presetViewModel.onTagToggle(it) },
-            onToggleFavoritesFilter = { presetViewModel.onToggleFavoritesFilter() },
-            onPresetSelected = { presetViewModel.onPresetSelected(it) },
-            onToggleFavorite = { presetViewModel.onToggleFavorite(it) },
-            onEditPreset = { presetViewModel.showEditDialog(it) },
-            onDuplicatePreset = { presetViewModel.onDuplicatePreset(it) },
-            onDeletePreset = { presetViewModel.onDeletePreset(it) },
-            onDismiss = { presetViewModel.dismissLibrary() }
-        )
-    }
-
-    // Prompt Preset Dialog
-    if (presetUiState.showSaveDialog) {
-        PromptPresetDialog(
-            editingPreset = presetUiState.editingPreset,
-            currentPrompt = presetUiState.currentPromptForSave,
-            existingTags = presetUiState.availableTags,
-            isNameTaken = { name, excludeId -> presetViewModel.isNameTaken(name, excludeId) },
-            onDismiss = { presetViewModel.dismissSaveDialog() },
-            onSave = { name, prompt, tags -> presetViewModel.onSavePreset(name, prompt, tags) }
-        )
-    }
+    // Prompt library and preset save/edit dialogs
+    PromptPresetDialogs(presetViewModel, presetUiState)
 }

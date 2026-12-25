@@ -15,16 +15,6 @@ import sh.hnet.comfychair.workflow.WorkflowGraph
  */
 internal object WorkflowJsonAnalyzer {
 
-    // Required placeholders per workflow type - only positive_prompt is required now
-    // All other fields are optional and handled by WorkflowDefaults capability flags
-    val REQUIRED_PLACEHOLDERS = mapOf(
-        WorkflowType.TTI to listOf("{{positive_prompt}}"),
-        WorkflowType.ITI_INPAINTING to listOf("{{positive_prompt}}"),
-        WorkflowType.ITI_EDITING to listOf("{{positive_prompt}}"),
-        WorkflowType.TTV to listOf("{{positive_prompt}}"),
-        WorkflowType.ITV to listOf("{{positive_prompt}}")
-    )
-
     // Required patterns (not placeholders but literal strings that must exist)
     val REQUIRED_PATTERNS = mapOf(
         WorkflowType.ITI_INPAINTING to listOf("uploaded_image.png [input]"),
@@ -95,9 +85,24 @@ internal object WorkflowJsonAnalyzer {
             return null
         }
 
-        val nodesJson = extractNodesObject(json)
+        return detectWorkflowTypeFromClassTypes(collectClassTypes(extractNodesObject(json)))
+    }
 
-        // Collect all class_types in workflow
+    /**
+     * Detect workflow type by analyzing nodes in a parsed WorkflowGraph.
+     * This is the graph-based equivalent of [detectWorkflowType] for JSON.
+     *
+     * @param graph The parsed workflow graph
+     * @return Detected workflow type, or null if type cannot be determined
+     */
+    fun detectWorkflowTypeFromGraph(graph: WorkflowGraph): WorkflowType? {
+        return detectWorkflowTypeFromClassTypes(graph.nodes.map { it.classType }.toSet())
+    }
+
+    /**
+     * Collect all non-empty class_type values from a nodes object.
+     */
+    private fun collectClassTypes(nodesJson: JSONObject): Set<String> {
         val classTypes = mutableSetOf<String>()
         for (nodeId in nodesJson.keys()) {
             val node = nodesJson.optJSONObject(nodeId) ?: continue
@@ -106,7 +111,14 @@ internal object WorkflowJsonAnalyzer {
                 classTypes.add(classType)
             }
         }
+        return classTypes
+    }
 
+    /**
+     * Detect workflow type from the set of node class types.
+     * Shared by [detectWorkflowType] and [detectWorkflowTypeFromGraph].
+     */
+    private fun detectWorkflowTypeFromClassTypes(classTypes: Set<String>): WorkflowType? {
         // Check for video creation nodes
         val hasVideoNodes = classTypes.any { classType ->
             classType.contains("CreateVideo", ignoreCase = true) ||
@@ -162,87 +174,6 @@ internal object WorkflowJsonAnalyzer {
 
             // Default fallback
             else -> null
-        }
-    }
-
-    /**
-     * Detect workflow type by analyzing nodes in a parsed WorkflowGraph.
-     * This is the graph-based equivalent of [detectWorkflowType] for JSON.
-     *
-     * @param graph The parsed workflow graph
-     * @return Detected workflow type, or null if type cannot be determined
-     */
-    fun detectWorkflowTypeFromGraph(graph: WorkflowGraph): WorkflowType? {
-        val classTypes = graph.nodes.map { it.classType }.toSet()
-
-        val hasVideoNodes = classTypes.any { classType ->
-            classType.contains("CreateVideo", ignoreCase = true) ||
-            classType.contains("VHS_VideoCombine", ignoreCase = true) ||
-            classType.contains("VideoLinearCFGGuidance", ignoreCase = true)
-        }
-
-        val hasLoadImage = classTypes.any { it.equals("LoadImage", ignoreCase = true) }
-        val hasInpaintingNodes = classTypes.any {
-            it.contains("SetLatentNoiseMask", ignoreCase = true) ||
-            it.contains("Inpaint", ignoreCase = true)
-        }
-        val hasImageEditingNodes = classTypes.any {
-            it.contains("QwenImageEdit", ignoreCase = true)
-        }
-        val hasCheckpointLoader = classTypes.any { it.equals("CheckpointLoaderSimple", ignoreCase = true) }
-        val hasUNETLoader = classTypes.any { it.equals("UNETLoader", ignoreCase = true) }
-
-        return when {
-            // Image-to-video: has both LoadImage and video nodes
-            hasLoadImage && hasVideoNodes -> WorkflowType.ITV
-
-            // Text-to-video: has video nodes but no LoadImage
-            hasVideoNodes -> WorkflowType.TTV
-
-            // Image-to-image editing (uses QwenImageEdit-style nodes)
-            hasImageEditingNodes -> WorkflowType.ITI_EDITING
-
-            // Image-to-image inpainting (with mask nodes or LoadImage)
-            hasInpaintingNodes -> WorkflowType.ITI_INPAINTING
-            hasLoadImage -> WorkflowType.ITI_INPAINTING
-
-            // Text-to-image (no LoadImage, no video nodes)
-            hasCheckpointLoader || hasUNETLoader -> WorkflowType.TTI
-
-            // Default fallback
-            else -> null
-        }
-    }
-
-    /**
-     * Validate workflow JSON against type requirements
-     */
-    fun validateWorkflow(jsonContent: String, type: WorkflowType): WorkflowValidationResult {
-        // Validate JSON format
-        try {
-            JSONObject(jsonContent)
-        } catch (e: Exception) {
-            return WorkflowValidationResult.InvalidJson(e.message ?: "Invalid JSON")
-        }
-
-        // Check for required placeholders
-        val requiredPlaceholders = REQUIRED_PLACEHOLDERS[type] ?: emptyList()
-        val missingPlaceholders = requiredPlaceholders.filter { placeholder ->
-            !jsonContent.contains(placeholder)
-        }
-
-        // Check for required patterns
-        val requiredPatterns = REQUIRED_PATTERNS[type] ?: emptyList()
-        val missingPatterns = requiredPatterns.filter { pattern ->
-            !jsonContent.contains(pattern)
-        }
-
-        val allMissing = missingPlaceholders + missingPatterns
-
-        return if (allMissing.isEmpty()) {
-            WorkflowValidationResult.Success
-        } else {
-            WorkflowValidationResult.MissingPlaceholders(allMissing)
         }
     }
 
@@ -309,17 +240,7 @@ internal object WorkflowJsonAnalyzer {
     fun extractClassTypes(jsonContent: String): Result<Set<String>> {
         return try {
             val json = JSONObject(jsonContent)
-            val nodesJson = extractNodesObject(json)
-            val classTypes = mutableSetOf<String>()
-
-            for (nodeId in nodesJson.keys()) {
-                val node = nodesJson.optJSONObject(nodeId) ?: continue
-                val classType = node.optString("class_type", "")
-                if (classType.isNotEmpty()) {
-                    classTypes.add(classType)
-                }
-            }
-            Result.success(classTypes)
+            Result.success(collectClassTypes(extractNodesObject(json)))
         } catch (e: Exception) {
             Result.failure(Exception("Failed to parse workflow JSON: ${e.message}"))
         }

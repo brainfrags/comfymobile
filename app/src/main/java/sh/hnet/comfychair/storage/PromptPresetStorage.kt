@@ -147,10 +147,4 @@ class PromptPresetStorage(context: Context) {
         }
     }
 
-    /**
-     * Count favorites for a screen type.
-     */
-    fun getFavoriteCount(screenType: ScreenType): Int {
-        return getPresetsForScreen(screenType).count { it.isFavorite }
-    }
 }

@@ -66,43 +66,8 @@ fun MaskPaintCanvas(
     var pathUpdateCounter by remember { mutableStateOf(0L) }
 
     // Calculate image rect based on scale mode
-    fun calculateImageRect(canvasWidth: Int, canvasHeight: Int, imageWidth: Int, imageHeight: Int): Rect {
-        if (imageWidth <= 0 || imageHeight <= 0 || canvasWidth <= 0 || canvasHeight <= 0) {
-            return Rect(0f, 0f, canvasWidth.toFloat(), canvasHeight.toFloat())
-        }
-
-        val canvasAspect = canvasWidth.toFloat() / canvasHeight
-        val imageAspect = imageWidth.toFloat() / imageHeight
-
-        return when (scaleMode) {
-            ImageScaleMode.CENTER_CROP -> {
-                if (imageAspect > canvasAspect) {
-                    // Image is wider - scale to fill height, crop sides
-                    val scaledWidth = canvasHeight * imageAspect
-                    val left = (canvasWidth - scaledWidth) / 2
-                    Rect(left, 0f, left + scaledWidth, canvasHeight.toFloat())
-                } else {
-                    // Image is taller - scale to fill width, crop top/bottom
-                    val scaledHeight = canvasWidth / imageAspect
-                    val top = (canvasHeight - scaledHeight) / 2
-                    Rect(0f, top, canvasWidth.toFloat(), top + scaledHeight)
-                }
-            }
-            ImageScaleMode.FIT_CENTER -> {
-                if (imageAspect > canvasAspect) {
-                    // Image is wider - fit to width
-                    val scaledHeight = canvasWidth / imageAspect
-                    val top = (canvasHeight - scaledHeight) / 2
-                    Rect(0f, top, canvasWidth.toFloat(), top + scaledHeight)
-                } else {
-                    // Image is taller - fit to height
-                    val scaledWidth = canvasHeight * imageAspect
-                    val left = (canvasWidth - scaledWidth) / 2
-                    Rect(left, 0f, left + scaledWidth, canvasHeight.toFloat())
-                }
-            }
-        }
-    }
+    fun calculateImageRect(canvasWidth: Int, canvasHeight: Int, imageWidth: Int, imageHeight: Int): Rect =
+        calculateMaskImageRect(canvasWidth, canvasHeight, imageWidth, imageHeight, scaleMode)
 
     // Convert canvas coordinates to image coordinates
     fun canvasToImageCoords(canvasX: Float, canvasY: Float, imgRect: Rect, img: Bitmap?): Offset {
@@ -312,6 +277,54 @@ fun MaskPaintCanvas(
             }
 
             drawContext.canvas.nativeCanvas.restore()
+        }
+    }
+}
+
+/**
+ * Where the image is drawn inside a canvas of the given size, for the given [scaleMode].
+ * Shared by [MaskPaintCanvas] and [MaskPreview].
+ */
+internal fun calculateMaskImageRect(
+    canvasWidth: Int,
+    canvasHeight: Int,
+    imageWidth: Int,
+    imageHeight: Int,
+    scaleMode: ImageScaleMode
+): Rect {
+    if (imageWidth <= 0 || imageHeight <= 0 || canvasWidth <= 0 || canvasHeight <= 0) {
+        return Rect(0f, 0f, canvasWidth.toFloat(), canvasHeight.toFloat())
+    }
+
+    val canvasAspect = canvasWidth.toFloat() / canvasHeight
+    val imageAspect = imageWidth.toFloat() / imageHeight
+
+    return when (scaleMode) {
+        ImageScaleMode.CENTER_CROP -> {
+            if (imageAspect > canvasAspect) {
+                // Image is wider - scale to fill height, crop sides
+                val scaledWidth = canvasHeight * imageAspect
+                val left = (canvasWidth - scaledWidth) / 2
+                Rect(left, 0f, left + scaledWidth, canvasHeight.toFloat())
+            } else {
+                // Image is taller - scale to fill width, crop top/bottom
+                val scaledHeight = canvasWidth / imageAspect
+                val top = (canvasHeight - scaledHeight) / 2
+                Rect(0f, top, canvasWidth.toFloat(), top + scaledHeight)
+            }
+        }
+        ImageScaleMode.FIT_CENTER -> {
+            if (imageAspect > canvasAspect) {
+                // Image is wider - fit to width
+                val scaledHeight = canvasWidth / imageAspect
+                val top = (canvasHeight - scaledHeight) / 2
+                Rect(0f, top, canvasWidth.toFloat(), top + scaledHeight)
+            } else {
+                // Image is taller - fit to height
+                val scaledWidth = canvasHeight * imageAspect
+                val left = (canvasWidth - scaledWidth) / 2
+                Rect(left, 0f, left + scaledWidth, canvasHeight.toFloat())
+            }
         }
     }
 }

@@ -90,42 +90,6 @@ enum class NodeHighlightState {
 }
 
 /**
- * Data class to hold theme colors for canvas drawing
- */
-private data class CanvasColors(
-    val nodeBackground: Color,
-    val nodeHeaderBackground: Color,
-    val nodeBorder: Color,
-    val templateTextHighlight: Color,
-    val candidateBorder: Color,
-    val selectedBorder: Color,
-    val textPrimary: Color,
-    val textSecondary: Color,
-    val edgeColor: Color,
-    val slotColors: Map<String, Color>,
-    val categoryColors: Map<NodeCategory, SlotColors.NodeColorPair>,
-    val positivePromptColors: SlotColors.NodeColorPair,
-    val negativePromptColors: SlotColors.NodeColorPair,
-    val isDarkTheme: Boolean,
-    val groupColor: Color = Color(0xFF3F789E)  // Blue for group outlines
-)
-
-/**
- * Note color scheme - sticky note style with single color
- */
-private object NoteColors {
-    // Light theme - classic yellow sticky note
-    val NoteLight = Color(0xFFFFE066)        // Warm yellow
-    val TextLight = Color(0xFF4A4A4A)        // Dark gray for text
-    val BorderLight = Color(0xFFD4B840)      // Darker yellow for border
-
-    // Dark theme - golden yellow sticky note (distinct from brown sampler nodes)
-    val NoteDark = Color(0xFF6B5B20)         // Darker golden/mustard
-    val TextDark = Color(0xFFF0E8D8)         // Warm cream text
-    val BorderDark = Color(0xFF8B7B30)       // Lighter gold for border
-}
-
-/**
  * Holds animatable position and alpha for a node.
  * nodeData stores the current node for rendering during fade-out.
  * When a node is removed, nodeData becomes the snapshot used during fade-out animation.
@@ -865,150 +829,40 @@ fun WorkflowGraphCanvas(
             .pointerInput(isEditMode, onOutputSlotLongPressed) {
                 if (!isEditMode || onOutputSlotLongPressed == null) return@pointerInput
 
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    val downTime = System.currentTimeMillis()
-                    val longPressTimeout = 500L
-                    val pollInterval = 50L  // Check every 50ms even without events
-
-                    // Transform to graph coordinates
-                    val graphX = (down.position.x - currentOffsetState.value.x) / currentScaleState.value
-                    val graphY = (down.position.y - currentOffsetState.value.y) / currentScaleState.value
-
-                    // Check if down is on an output slot
-                    val hitSlot = findOutputSlotAt(
-                        graphX = graphX,
-                        graphY = graphY,
-                        nodes = currentGraphState.value.nodes,
-                        slotHitRadius = slotHitRadius
-                    )
-                    if (hitSlot == null) {
-                        return@awaitEachGesture
-                    }
-
-                    // Start visual feedback
-                    longPressSlot = hitSlot
-
-                    var pointer = down
-                    var longPressTriggered = false
-
-                    while (true) {
-                        // Use timeout to avoid blocking forever when finger is still
-                        val event = withTimeoutOrNull(pollInterval) {
-                            awaitPointerEvent(PointerEventPass.Initial)
-                        }
-
-                        // Check timeout first (works even if no event received)
-                        if (System.currentTimeMillis() - downTime > longPressTimeout) {
-                            // Verify finger is still down before triggering
-                            val currentEvent = currentEvent
-                            val stillPressed = currentEvent.changes.any { it.id == pointer.id && it.pressed }
-                            if (stillPressed) {
-                                onOutputSlotLongPressed(hitSlot)
-                                longPressTriggered = true
-                            }
-                            longPressSlot = null
-                            // Wait for finger release
-                            waitForUpOrCancellation()
-                            break
-                        }
-
-                        // Process event if one was received
-                        if (event != null) {
-                            val change = event.changes.firstOrNull { it.id == pointer.id }
-
-                            if (change == null || !change.pressed) {
-                                // Released before threshold - cancel
-                                longPressSlot = null
-                                break
-                            }
-
-                            // Check movement tolerance (20f screen pixels)
-                            val moved = (change.position - down.position).getDistance() > 20f
-                            if (moved) {
-                                longPressSlot = null
-                                break
-                            }
-
-                            pointer = change
-                        }
-                    }
-                }
+                detectSlotLongPress(
+                    currentOffset = { currentOffsetState.value },
+                    currentScale = { currentScaleState.value },
+                    findSlotAt = { graphX, graphY ->
+                        findOutputSlotAt(
+                            graphX = graphX,
+                            graphY = graphY,
+                            nodes = currentGraphState.value.nodes,
+                            slotHitRadius = slotHitRadius
+                        )
+                    },
+                    onPressSlotChanged = { longPressSlot = it },
+                    onLongPress = onOutputSlotLongPressed
+                )
             }
             // Long-press gesture handler for input slots (reverse connection)
             .pointerInput(isEditMode, onInputSlotLongPressed) {
                 if (!isEditMode || onInputSlotLongPressed == null) return@pointerInput
 
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    val downTime = System.currentTimeMillis()
-                    val longPressTimeout = 500L
-                    val pollInterval = 50L  // Check every 50ms even without events
-
-                    // Transform to graph coordinates
-                    val graphX = (down.position.x - currentOffsetState.value.x) / currentScaleState.value
-                    val graphY = (down.position.y - currentOffsetState.value.y) / currentScaleState.value
-
-                    // Check if down is on an input slot
-                    val hitSlot = findInputSlotAt(
-                        graphX = graphX,
-                        graphY = graphY,
-                        nodes = currentGraphState.value.nodes,
-                        slotHitRadius = slotHitRadius,
-                        nodeDefinitions = currentNodeDefinitions.value
-                    )
-                    if (hitSlot == null) {
-                        return@awaitEachGesture
-                    }
-
-                    // Start visual feedback
-                    longPressSlot = hitSlot
-
-                    var pointer = down
-                    var longPressTriggered = false
-
-                    while (true) {
-                        // Use timeout to avoid blocking forever when finger is still
-                        val event = withTimeoutOrNull(pollInterval) {
-                            awaitPointerEvent(PointerEventPass.Initial)
-                        }
-
-                        // Check timeout first (works even if no event received)
-                        if (System.currentTimeMillis() - downTime > longPressTimeout) {
-                            // Verify finger is still down before triggering
-                            val currentEvent = currentEvent
-                            val stillPressed = currentEvent.changes.any { it.id == pointer.id && it.pressed }
-                            if (stillPressed) {
-                                onInputSlotLongPressed(hitSlot)
-                                longPressTriggered = true
-                            }
-                            longPressSlot = null
-                            // Wait for finger release
-                            waitForUpOrCancellation()
-                            break
-                        }
-
-                        // Process event if one was received
-                        if (event != null) {
-                            val change = event.changes.firstOrNull { it.id == pointer.id }
-
-                            if (change == null || !change.pressed) {
-                                // Released before threshold - cancel
-                                longPressSlot = null
-                                break
-                            }
-
-                            // Check movement tolerance (20f screen pixels)
-                            val moved = (change.position - down.position).getDistance() > 20f
-                            if (moved) {
-                                longPressSlot = null
-                                break
-                            }
-
-                            pointer = change
-                        }
-                    }
-                }
+                detectSlotLongPress(
+                    currentOffset = { currentOffsetState.value },
+                    currentScale = { currentScaleState.value },
+                    findSlotAt = { graphX, graphY ->
+                        findInputSlotAt(
+                            graphX = graphX,
+                            graphY = graphY,
+                            nodes = currentGraphState.value.nodes,
+                            slotHitRadius = slotHitRadius,
+                            nodeDefinitions = currentNodeDefinitions.value
+                        )
+                    },
+                    onPressSlotChanged = { longPressSlot = it },
+                    onLongPress = onInputSlotLongPressed
+                )
             }
             .pointerInput(onNodeTapped, onTapOutsideNodes, onOutputSlotTapped, onInputSlotTapped, onRenameNodeTapped, onRenameGroupTapped, onNoteTapped, onRenameNoteTapped) {
                 if (onNodeTapped != null || onTapOutsideNodes != null || onOutputSlotTapped != null || onInputSlotTapped != null || onRenameNodeTapped != null || onRenameGroupTapped != null || onNoteTapped != null || onRenameNoteTapped != null) {
@@ -1040,33 +894,15 @@ fun WorkflowGraphCanvas(
 
                         // In edit mode (not connection mode), check for taps on output slots to start connection
                         if (inEditMode && !inConnectionMode && onOutputSlotTapped != null) {
-                            for (node in graph.nodes) {
-                                // Output slots are on the right side of the node
-                                val outputX = node.x + node.width
-
-                                // Check each output at its correct Y position
-                                node.outputs.forEachIndexed { outputIndex, output ->
-                                    val headerHeight = WorkflowLayoutEngine.NODE_HEADER_HEIGHT
-                                    val literalInputCount = node.inputs.count { (_, v) -> v is InputValue.Literal }
-                                    val outputY = node.y + headerHeight + 20f +
-                                            (literalInputCount * WorkflowLayoutEngine.INPUT_ROW_HEIGHT) +
-                                            (outputIndex * WorkflowLayoutEngine.INPUT_ROW_HEIGHT)
-
-                                    val dx = graphX - outputX
-                                    val dy = graphY - outputY
-                                    if (dx * dx + dy * dy <= slotHitRadius * slotHitRadius) {
-                                        val slotPosition = SlotPosition(
-                                            nodeId = node.id,
-                                            slotName = output.name,
-                                            isOutput = true,
-                                            outputIndex = outputIndex,
-                                            center = Offset(outputX, outputY),
-                                            slotType = output.type
-                                        )
-                                        onOutputSlotTapped(slotPosition)
-                                        return@detectTapGestures
-                                    }
-                                }
+                            val tappedOutputSlot = findOutputSlotAt(
+                                graphX = graphX,
+                                graphY = graphY,
+                                nodes = graph.nodes,
+                                slotHitRadius = slotHitRadius
+                            )
+                            if (tappedOutputSlot != null) {
+                                onOutputSlotTapped(tappedOutputSlot)
+                                return@detectTapGestures
                             }
                         }
 
@@ -1334,33 +1170,7 @@ fun WorkflowGraphCanvas(
                     // Note: Position already includes dragOffset via animatedNodes
                     val isDraggingThis = draggingNodeId == node.id
 
-                    // Draw with scale transform for dragging node
-                    if (isDraggingThis) {
-                        val nodeCenter = Offset(
-                            node.x + node.width / 2,
-                            node.y + node.height / 2
-                        )
-                        withTransform({
-                            scale(dragScale.value, dragScale.value, nodeCenter)
-                        }) {
-                            drawNode(
-                                node = node,
-                                colors = colors,
-                                alpha = alpha,
-                                highlightState = highlightState,
-                                colorPair = colorPair,
-                                nodeEdits = nodeEdits,
-                                nodeDefinition = nodeDefinitions[node.classType],
-                                editableInputNames = if (highlightEditableInputs) editableInputNames else emptySet(),
-                                uiFieldPrefix = uiFieldPrefix,
-                                displayNameResolver = displayNameResolver,
-                                inputWireColors = nodeInputColors[node.id] ?: emptyMap(),
-                                showEditIcon = isEditMode,
-                                editIconDrawable = editIconDrawable,
-                                mappedFields = graph.mappedFields
-                            )
-                        }
-                    } else {
+                    val drawThisNode: DrawScope.() -> Unit = {
                         drawNode(
                             node = node,
                             colors = colors,
@@ -1378,6 +1188,19 @@ fun WorkflowGraphCanvas(
                             mappedFields = graph.mappedFields
                         )
                     }
+
+                    // Draw with scale transform for dragging node
+                    if (isDraggingThis) {
+                        val nodeCenter = Offset(
+                            node.x + node.width / 2,
+                            node.y + node.height / 2
+                        )
+                        withTransform({
+                            scale(dragScale.value, dragScale.value, nodeCenter)
+                        }, drawThisNode)
+                    } else {
+                        drawThisNode()
+                    }
                 }
             }
 
@@ -1393,27 +1216,7 @@ fun WorkflowGraphCanvas(
                     // Check if this note is being dragged (for scale effect)
                     val isDraggingThis = draggingNoteId == note.id
 
-                    // Draw with scale transform for dragging note
-                    if (isDraggingThis) {
-                        val noteCenter = Offset(
-                            note.x + note.width / 2,
-                            note.y + note.height / 2
-                        )
-                        withTransform({
-                            scale(dragScale.value, dragScale.value, noteCenter)
-                        }) {
-                            drawNote(
-                                note = note,
-                                colors = colors,
-                                alpha = alpha,
-                                isSelected = isSelected,
-                                showEditIcon = isEditMode,
-                                editIconDrawable = editIconDrawable,
-                                textMeasurer = textMeasurer,
-                                density = density
-                            )
-                        }
-                    } else {
+                    val drawThisNote: DrawScope.() -> Unit = {
                         drawNote(
                             note = note,
                             colors = colors,
@@ -1424,6 +1227,19 @@ fun WorkflowGraphCanvas(
                             textMeasurer = textMeasurer,
                             density = density
                         )
+                    }
+
+                    // Draw with scale transform for dragging note
+                    if (isDraggingThis) {
+                        val noteCenter = Offset(
+                            note.x + note.width / 2,
+                            note.y + note.height / 2
+                        )
+                        withTransform({
+                            scale(dragScale.value, dragScale.value, noteCenter)
+                        }, drawThisNote)
+                    } else {
+                        drawThisNote()
                     }
 
                     // Copy measured height back to original note for layout
@@ -1480,34 +1296,15 @@ fun WorkflowGraphCanvas(
                             else -> typeColor
                         }).copy(alpha = nodeAlpha)
 
-                        // Use larger size if connected to selected or is source/long-press slot
-                        val outerRadius = when {
-                            isSourceSlot -> 14f
-                            isLongPressSource -> 16f  // Slightly larger for visibility
-                            isConnectedToSelected -> 15f
-                            else -> 10f
-                        }
-                        val innerRadius = when {
-                            isSourceSlot -> 6f
-                            isLongPressSource -> 0f  // Solid circle for long-press source
-                            isConnectedToSelected -> 9f
-                            else -> 6f
-                        }
-
-                        drawCircle(
-                            color = slotColor,
-                            radius = outerRadius * scaleMultiplier,
-                            center = scaledPosition
+                        drawSlotSocket(
+                            center = scaledPosition,
+                            slotColor = slotColor,
+                            holeColor = colors.nodeBackground.copy(alpha = nodeAlpha),
+                            isSourceSlot = isSourceSlot,
+                            isLongPressSource = isLongPressSource,
+                            isConnectedToSelected = isConnectedToSelected,
+                            scaleMultiplier = scaleMultiplier
                         )
-
-                        // Draw inner circle for contrast (not for source/long-press slots)
-                        if (!isSourceSlot && !isLongPressSource) {
-                            drawCircle(
-                                color = colors.nodeBackground.copy(alpha = nodeAlpha),
-                                radius = innerRadius * scaleMultiplier,
-                                center = scaledPosition
-                            )
-                        }
                     }
                 }
 
@@ -1567,34 +1364,15 @@ fun WorkflowGraphCanvas(
                                 else -> typeColor
                             }).copy(alpha = nodeAlpha)
 
-                            // Use larger size if connected to selected or is source/long-press slot
-                            val outerRadius = when {
-                                isSourceSlot -> 14f
-                                isLongPressSource -> 16f  // Slightly larger for visibility
-                                isConnectedToSelected -> 15f
-                                else -> 10f
-                            }
-                            val innerRadius = when {
-                                isSourceSlot -> 6f
-                                isLongPressSource -> 0f  // Solid circle for long-press source
-                                isConnectedToSelected -> 9f
-                                else -> 6f
-                            }
-
-                            drawCircle(
-                                color = slotColor,
-                                radius = outerRadius * scaleMultiplier,
-                                center = scaledPosition
+                            drawSlotSocket(
+                                center = scaledPosition,
+                                slotColor = slotColor,
+                                holeColor = colors.nodeBackground.copy(alpha = nodeAlpha),
+                                isSourceSlot = isSourceSlot,
+                                isLongPressSource = isLongPressSource,
+                                isConnectedToSelected = isConnectedToSelected,
+                                scaleMultiplier = scaleMultiplier
                             )
-
-                            // Draw inner circle for contrast (not for source/long-press slots)
-                            if (!isSourceSlot && !isLongPressSource) {
-                                drawCircle(
-                                    color = colors.nodeBackground.copy(alpha = nodeAlpha),
-                                    radius = innerRadius * scaleMultiplier,
-                                    center = scaledPosition
-                                )
-                            }
                         }
                         inputIndex++
                     }
@@ -1608,28 +1386,14 @@ fun WorkflowGraphCanvas(
                         // glowValue ranges from 0 to 1, animating the glow intensity
                         val baseAlpha = 0.3f + (glowValue * 0.4f)  // Alpha pulses between 0.3 and 0.7
 
-                        // Outer glow layer (largest, most transparent) - matches long-press glow size
-                        val outerGlowRadius = 15f + (glowValue * 35f)  // 15 -> 50
-                        drawCircle(
-                            color = colors.candidateBorder.copy(alpha = baseAlpha * 0.3f),
-                            radius = outerGlowRadius,
-                            center = slot.center
-                        )
-
-                        // Middle glow layer
-                        val midGlowRadius = 12f + (glowValue * 20f)  // 12 -> 32
-                        drawCircle(
-                            color = colors.candidateBorder.copy(alpha = baseAlpha * 0.5f),
-                            radius = midGlowRadius,
-                            center = slot.center
-                        )
-
-                        // Inner glow layer (smallest, most opaque)
-                        val innerGlowRadius = 10f + (glowValue * 10f)  // 10 -> 20
-                        drawCircle(
-                            color = colors.candidateBorder.copy(alpha = baseAlpha * 0.8f),
-                            radius = innerGlowRadius,
-                            center = slot.center
+                        // Three glow layers (outer largest/most transparent) - matches long-press glow size
+                        drawGlowRings(
+                            center = slot.center,
+                            color = colors.candidateBorder,
+                            baseAlpha = baseAlpha,
+                            outerRadius = 15f + (glowValue * 35f),  // 15 -> 50
+                            midRadius = 12f + (glowValue * 20f),  // 12 -> 32
+                            innerRadius = 10f + (glowValue * 10f)  // 10 -> 20
                         )
 
                         // Draw the actual input slot (solid circle with hole)
@@ -1657,1105 +1421,18 @@ fun WorkflowGraphCanvas(
                         // Three-layer expanding glow effect (sized to be visible under finger)
                         val baseAlpha = 0.3f + (progress * 0.4f)  // 0.3 -> 0.7
 
-                        // Outer glow - expands significantly
-                        val outerRadius = 30f + (progress * 70f)  // 30 -> 100
-                        drawCircle(
-                            color = colors.candidateBorder.copy(alpha = baseAlpha * 0.3f),
-                            radius = outerRadius,
-                            center = slot.center
-                        )
-
-                        // Middle glow
-                        val midRadius = 24f + (progress * 40f)  // 24 -> 64
-                        drawCircle(
-                            color = colors.candidateBorder.copy(alpha = baseAlpha * 0.5f),
-                            radius = midRadius,
-                            center = slot.center
-                        )
-
-                        // Inner glow
-                        val innerRadius = 20f + (progress * 20f)  // 20 -> 40
-                        drawCircle(
-                            color = colors.candidateBorder.copy(alpha = baseAlpha * 0.8f),
-                            radius = innerRadius,
-                            center = slot.center
+                        // Outer glow expands significantly
+                        drawGlowRings(
+                            center = slot.center,
+                            color = colors.candidateBorder,
+                            baseAlpha = baseAlpha,
+                            outerRadius = 30f + (progress * 70f),  // 30 -> 100
+                            midRadius = 24f + (progress * 40f),  // 24 -> 64
+                            innerRadius = 20f + (progress * 20f)  // 20 -> 40
                         )
                     }
                 }
             }
         }
     }
-}
-
-/**
- * Draw a single node
- */
-private fun DrawScope.drawNode(
-    node: WorkflowNode,
-    colors: CanvasColors,
-    alpha: Float = 1f,
-    highlightState: NodeHighlightState = NodeHighlightState.NONE,
-    colorPair: SlotColors.NodeColorPair? = null,
-    nodeEdits: Map<String, Any> = emptyMap(),
-    nodeDefinition: NodeTypeDefinition? = null,
-    editableInputNames: Set<String> = emptySet(),
-    uiFieldPrefix: String = "UI: %1\$s",
-    displayNameResolver: (String) -> String = { it },
-    inputWireColors: Map<String, Int> = emptyMap(),
-    showEditIcon: Boolean = false,
-    editIconDrawable: Drawable? = null,
-    mappedFields: Map<Pair<String, String>, String> = emptyMap()
-) {
-    val headerHeight = WorkflowLayoutEngine.NODE_HEADER_HEIGHT
-    val cornerRadius = 16f
-
-    // Helper to apply alpha to a color
-    fun Color.withAlpha() = this.copy(alpha = this.alpha * alpha)
-
-    // Use color pair for header and body if available, otherwise use defaults
-    val baseHeaderColor = (colorPair?.header ?: colors.nodeHeaderBackground).withAlpha()
-    val baseBodyColor = (colorPair?.body ?: colors.nodeBackground).withAlpha()
-
-    // Determine border color and width based on highlight state
-    // For NONE state, use a toned border matching the node's header color
-    // In dark mode, lighten the border; in light mode, use header color directly
-    val tonedBorderColor = if (colors.isDarkTheme) {
-        lerp(baseHeaderColor, Color.White, 0.3f)
-    } else {
-        baseHeaderColor.copy(alpha = 0.9f * alpha)
-    }
-    val (borderColor, borderWidth) = when (highlightState) {
-        NodeHighlightState.SELECTED -> colors.selectedBorder.withAlpha() to 8f
-        NodeHighlightState.CANDIDATE -> colors.candidateBorder.withAlpha() to 6f
-        NodeHighlightState.NONE -> tonedBorderColor to 3f
-    }
-
-    // Apply bypass dimming effect - lerp towards black (dark mode) or white (light mode)
-    val (headerColor, bodyColor, actualBorderColor) = if (node.isBypassed) {
-        val dimTarget = if (colors.isDarkTheme) Color.Black else Color.White
-        Triple(
-            lerp(baseHeaderColor, dimTarget, 0.6f),
-            lerp(baseBodyColor, dimTarget, 0.6f),
-            lerp(borderColor, dimTarget, 0.6f)
-        )
-    } else {
-        Triple(baseHeaderColor, baseBodyColor, borderColor)
-    }
-
-    // Create clip path for the entire node shape
-    val nodeClipPath = Path().apply {
-        addRoundRect(
-            RoundRect(
-                left = node.x,
-                top = node.y,
-                right = node.x + node.width,
-                bottom = node.y + node.height,
-                cornerRadius = CornerRadius(cornerRadius)
-            )
-        )
-    }
-
-    // Node background (body) - use category body color
-    drawRoundRect(
-        color = bodyColor,
-        topLeft = Offset(node.x, node.y),
-        size = Size(node.width, node.height),
-        cornerRadius = CornerRadius(cornerRadius)
-    )
-
-    // Header background - clipped to node shape so corners are rounded
-    clipPath(nodeClipPath) {
-        drawRect(
-            color = headerColor,
-            topLeft = Offset(node.x, node.y),
-            size = Size(node.width, headerHeight)
-        )
-    }
-
-    // Node border
-    drawRoundRect(
-        color = actualBorderColor,
-        topLeft = Offset(node.x, node.y),
-        size = Size(node.width, node.height),
-        cornerRadius = CornerRadius(cornerRadius),
-        style = Stroke(width = borderWidth)
-    )
-
-    // Header separator line - use header color for consistency
-    drawLine(
-        color = headerColor.copy(alpha = 0.6f),
-        start = Offset(node.x, node.y + headerHeight),
-        end = Offset(node.x + node.width, node.y + headerHeight),
-        strokeWidth = 2f
-    )
-
-    // Draw text using native canvas
-    // Dim text colors for bypassed nodes, and apply alpha
-    val dimTarget = if (colors.isDarkTheme) Color.Black else Color.White
-    val textPrimaryArgb = if (node.isBypassed) {
-        lerp(colors.textPrimary, dimTarget, 0.5f).withAlpha().toArgb()
-    } else {
-        colors.textPrimary.withAlpha().toArgb()
-    }
-    val textSecondaryArgb = if (node.isBypassed) {
-        lerp(colors.textSecondary, dimTarget, 0.5f).withAlpha().toArgb()
-    } else {
-        colors.textSecondary.withAlpha().toArgb()
-    }
-    val templateHighlightArgb = if (node.isBypassed) {
-        lerp(colors.templateTextHighlight, dimTarget, 0.5f).withAlpha().toArgb()
-    } else {
-        colors.templateTextHighlight.withAlpha().toArgb()
-    }
-    val headerColorArgb = headerColor.toArgb()
-    val drawableAlpha = (alpha * 255).toInt()
-
-    drawContext.canvas.nativeCanvas.apply {
-        // Title text - leave space for icons if shown (edit + bypass = 2 icons)
-        val titleMaxWidth = if (showEditIcon) node.width - 104f else node.width - 32f
-        val titlePaint = Paint().apply {
-            color = textPrimaryArgb
-            textSize = 24f
-            typeface = Typeface.DEFAULT_BOLD
-            isAntiAlias = true
-        }
-        val title = truncateText(node.title, titleMaxWidth, titlePaint)
-        drawText(title, node.x + 16f, node.y + 40f, titlePaint)
-
-        // Draw icons in top-right corner of header when in edit mode
-        if (showEditIcon) {
-            val iconSize = 40
-            val iconTop = (node.y + 12f).toInt()
-
-            // Edit icon (rightmost)
-            if (editIconDrawable != null) {
-                val editIconLeft = (node.x + node.width - 48f).toInt()
-                val iconCopy = editIconDrawable.mutate().constantState?.newDrawable()?.mutate()
-                if (iconCopy != null) {
-                    DrawableCompat.setTint(iconCopy, textSecondaryArgb)
-                    iconCopy.alpha = drawableAlpha
-                    iconCopy.setBounds(editIconLeft, iconTop, editIconLeft + iconSize, iconTop + iconSize)
-                    iconCopy.draw(this)
-                }
-            }
-        }
-
-        // Input labels
-        val inputPaint = Paint().apply {
-            color = textSecondaryArgb
-            textSize = 22f
-            isAntiAlias = true
-        }
-
-        // Paint for editable inputs (when side sheet is open)
-        val editablePaint = Paint().apply {
-            color = colors.selectedBorder.withAlpha().toArgb()
-            textSize = 22f
-            typeface = Typeface.DEFAULT_BOLD
-            isAntiAlias = true
-        }
-
-        // Paint for value text inside boxes
-        val valueTextPaint = Paint().apply {
-            color = textPrimaryArgb
-            textSize = 20f
-            isAntiAlias = true
-        }
-
-        // Paint for template value text (bold, no box)
-        val templateValuePaint = Paint().apply {
-            color = templateHighlightArgb
-            textSize = 20f
-            typeface = Typeface.DEFAULT_BOLD
-            isAntiAlias = true
-        }
-
-        // Paint for value box background (uses header color)
-        val valueBoxPaint = Paint().apply {
-            color = headerColorArgb
-            isAntiAlias = true
-        }
-
-        // Red color for edited values
-        val editedColorArgb = android.graphics.Color.RED
-
-        var inputY = node.y + headerHeight + 32f
-        node.inputs.forEach { (name, value) ->
-            // Check if this is a connection-type input (Connection or UnconnectedSlot)
-            val isConnectionInput = value is InputValue.Connection || value is InputValue.UnconnectedSlot
-
-            // Get the original value (only for Literal inputs)
-            val rawOriginalValue = when (value) {
-                is InputValue.Literal -> value.value
-                is InputValue.Connection -> null
-                is InputValue.UnconnectedSlot -> null
-            }
-
-            // Normalize original value: if empty, use effective default from definition
-            val inputDefinition = nodeDefinition?.inputs?.find { it.name == name }
-            val originalValue = if (rawOriginalValue == null || rawOriginalValue == "") {
-                inputDefinition?.getEffectiveDefault()
-            } else {
-                rawOriginalValue
-            }
-
-            // Get the current value - use edit if available, otherwise original
-            val editedValue = nodeEdits[name]
-            val currentValue = editedValue ?: originalValue
-
-            // Check if this value has been edited AND is different from (normalized) original
-            val isEdited = editedValue != null && !valuesEqual(editedValue, originalValue, inputDefinition?.type)
-
-            // Only show value string for literal inputs (not connection-type)
-            val valueStr = if (!isConnectionInput) {
-                currentValue?.let { formatInputValue(it, node.id, name, mappedFields, uiFieldPrefix, displayNameResolver) }
-            } else {
-                null
-            }
-
-            // Check if value contains actual {{...}} template pattern
-            val hasTemplatePattern = currentValue?.toString()?.let { str ->
-                str.contains("{{") && str.contains("}}")
-            } ?: false
-
-            // Determine which paint to use for the key name
-            val wireColor = inputWireColors[name]
-            // For UnconnectedSlot, get color from slot type (with alpha applied)
-            val slotTypeColor = if (value is InputValue.UnconnectedSlot) {
-                colors.slotColors[value.slotType.uppercase()]?.withAlpha()?.toArgb()
-            } else null
-
-            val keyPaint = when {
-                // Editable inputs highlighted when side sheet is open
-                name in editableInputNames -> editablePaint
-                // Connected inputs: bold with blended wire color
-                wireColor != null -> {
-                    // Blend wire color with standard text color (50/50)
-                    val blendedColor = blendColors(wireColor, textSecondaryArgb, 0.5f)
-                    Paint().apply {
-                        color = blendedColor
-                        textSize = 22f
-                        typeface = Typeface.DEFAULT_BOLD
-                        isAntiAlias = true
-                    }
-                }
-                // Unconnected slot: bold with slot type color
-                slotTypeColor != null -> {
-                    val blendedColor = blendColors(slotTypeColor, textSecondaryArgb, 0.5f)
-                    Paint().apply {
-                        color = blendedColor
-                        textSize = 22f
-                        typeface = Typeface.DEFAULT_BOLD
-                        isAntiAlias = true
-                    }
-                }
-                // Normal
-                else -> inputPaint
-            }
-
-            // Draw key name on the left
-            drawText(name, node.x + 16f, inputY, keyPaint)
-
-            // Draw value on the right if present (only for literal inputs)
-            if (currentValue is Boolean) {
-                // Draw a toggle switch for boolean values
-                val toggleWidth = 44f
-                val toggleHeight = 24f
-                val toggleRight = node.x + node.width - 12f
-                val toggleLeft = toggleRight - toggleWidth
-                val toggleTop = inputY - 18f
-                val toggleBottom = toggleTop + toggleHeight
-                val toggleRadius = toggleHeight / 2
-
-                // Draw track (edited: blended red, on: selectedBorder/primary, off: nodeBorder/outline)
-                val trackPaint = Paint().apply {
-                    color = when {
-                        isEdited -> blendColors(textPrimaryArgb, editedColorArgb, 0.5f)
-                        currentValue -> colors.selectedBorder.withAlpha().toArgb()
-                        else -> colors.nodeBorder.withAlpha().toArgb()
-                    }
-                    isAntiAlias = true
-                }.also { it.alpha = drawableAlpha }
-                val trackRect = android.graphics.RectF(toggleLeft, toggleTop, toggleRight, toggleBottom)
-                drawRoundRect(trackRect, toggleRadius, toggleRadius, trackPaint)
-
-                // Draw thumb
-                // Light mode: always white; Dark mode: black when on, white when off
-                val thumbRadius = (toggleHeight - 8f) / 2
-                val thumbPadding = 4f
-                val thumbCenterY = toggleTop + toggleHeight / 2
-                val thumbCenterX = if (currentValue) {
-                    toggleRight - thumbPadding - thumbRadius
-                } else {
-                    toggleLeft + thumbPadding + thumbRadius
-                }
-
-                val thumbColor = if (colors.isDarkTheme && currentValue) {
-                    android.graphics.Color.BLACK
-                } else {
-                    android.graphics.Color.WHITE
-                }
-                val thumbPaint = Paint().apply {
-                    color = thumbColor
-                    isAntiAlias = true
-                }.also { it.alpha = drawableAlpha }
-                drawCircle(thumbCenterX, thumbCenterY, thumbRadius, thumbPaint)
-            } else if (valueStr != null) {
-                val boxPaddingH = 8f
-                val boxPaddingV = 6f
-                val textHeight = 20f // Approximate text height based on font size
-                val boxHeight = textHeight + boxPaddingV * 2
-                val boxRight = node.x + node.width - 12f
-                val boxWidth = node.width * 0.5f
-                val boxLeft = boxRight - boxWidth
-                val maxValueWidth = boxWidth - boxPaddingH * 2
-
-                // Choose paint based on whether this is a template or edited value
-                val valuePaint = when {
-                    hasTemplatePattern -> templateValuePaint
-                    isEdited -> Paint().apply {
-                        color = blendColors(textPrimaryArgb, editedColorArgb, 0.5f)
-                        textSize = 20f
-                        typeface = Typeface.DEFAULT_BOLD
-                        isAntiAlias = true
-                    }
-
-                    else -> valueTextPaint
-                }
-
-                // Truncate value to fit in available space
-                val truncatedValue = truncateText(valueStr, maxValueWidth, valuePaint)
-
-                // Center the box vertically on the text baseline
-                val boxTop = inputY - textHeight - boxPaddingV + 4f
-                val boxBottom = boxTop + boxHeight
-
-                // Draw rounded rectangle background only for non-template values
-                if (!hasTemplatePattern) {
-                    val boxRect = android.graphics.RectF(boxLeft, boxTop, boxRight, boxBottom)
-                    drawRoundRect(boxRect, 6f, 6f, valueBoxPaint)
-                }
-
-                // Draw value text left-aligned with padding
-                val textX = boxLeft + boxPaddingH
-                val textY = inputY
-                drawText(truncatedValue, textX, textY, valuePaint)
-            }
-
-            inputY += WorkflowLayoutEngine.INPUT_ROW_HEIGHT
-        }
-
-        // Calculate where outputs start (after literal inputs, aligned with connection inputs)
-        val literalInputCount = node.inputs.count { (_, value) -> value is InputValue.Literal }
-        var outputY = node.y + headerHeight + 32f + (literalInputCount * WorkflowLayoutEngine.INPUT_ROW_HEIGHT)
-
-        // Draw outputs on the right side
-        node.outputs.forEachIndexed { _, output ->
-            // Get color for output type (with alpha applied)
-            val outputColorInt = colors.slotColors[output.type.uppercase()]?.withAlpha()?.toArgb()
-
-            // Create paint for output name (right-aligned, colored)
-            val outputPaint = if (outputColorInt != null) {
-                val blendedColor = blendColors(outputColorInt, textSecondaryArgb, 0.5f)
-                Paint().apply {
-                    color = blendedColor
-                    textSize = 22f
-                    typeface = Typeface.DEFAULT_BOLD
-                    isAntiAlias = true
-                    textAlign = Paint.Align.RIGHT
-                }
-            } else {
-                Paint().apply {
-                    color = textSecondaryArgb
-                    textSize = 22f
-                    typeface = Typeface.DEFAULT_BOLD
-                    isAntiAlias = true
-                    textAlign = Paint.Align.RIGHT
-                }
-            }
-
-            // Draw output name (right-aligned, with padding from right edge)
-            val outputTextX = node.x + node.width - 16f
-            drawText(output.name, outputTextX, outputY, outputPaint)
-
-            outputY += WorkflowLayoutEngine.INPUT_ROW_HEIGHT
-        }
-    }
-}
-
-/**
- * Draw an edge (connection) between two nodes.
- * Uses the configured edge router for path computation.
- * When connected to a selected node, animates interweaving colored segments along the wire.
- */
-private fun DrawScope.drawEdge(
-    edge: WorkflowEdge,
-    nodesById: Map<String, WorkflowNode>,
-    colors: CanvasColors,
-    router: EdgeRouter,
-    alpha: Float = 1f,
-    selectedNodeIds: Set<String> = emptySet(),
-    segmentTime: Float = 0f,
-    draggingNodeId: String? = null,
-    dragScale: Float = 1f
-) {
-    val sourceNode = nodesById[edge.sourceNodeId] ?: return
-    val targetNode = nodesById[edge.targetNodeId] ?: return
-
-    // Helper to apply alpha to a color
-    fun Color.withAlpha() = this.copy(alpha = this.alpha * alpha)
-
-    // Connection points: always exit right side of source, enter left side of target
-    // Apply scale transform when connected to a dragging node
-    val sourceSocketX = sourceNode.x + sourceNode.width
-    val sourceSocketY = sourceNode.y + calculateOutputY(sourceNode, edge.sourceOutputIndex)
-    val scaledStart = scaleSocketPosition(sourceNode, sourceSocketX, sourceSocketY, draggingNodeId, dragScale)
-    val startX = scaledStart.x
-    val startY = scaledStart.y
-
-    val targetSocketX = targetNode.x
-    val targetSocketY = targetNode.y + calculateInputY(targetNode, edge.targetInputName)
-    val scaledEnd = scaleSocketPosition(targetNode, targetSocketX, targetSocketY, draggingNodeId, dragScale)
-    val endX = scaledEnd.x
-    val endY = scaledEnd.y
-
-    // Resolve base color from slot type, fallback to default
-    val baseEdgeColor = (edge.slotType?.let { slotType ->
-        colors.slotColors[slotType.uppercase()]
-    } ?: colors.edgeColor).withAlpha()
-
-    // Check if this edge is connected to a selected node
-    val isConnectedToSelected = edge.sourceNodeId in selectedNodeIds || edge.targetNodeId in selectedNodeIds
-
-    // Make wires thicker when connected to selected node (same color as normal)
-    // Highlight segments use the selected node's frame color
-    val edgeColor: Color
-    val highlightColor: Color
-    val edgeWidth: Float
-    if (isConnectedToSelected) {
-        edgeColor = baseEdgeColor  // Wire stays same color
-        highlightColor = colors.selectedBorder.withAlpha()  // Same as highlighted node's frame
-        edgeWidth = 8f
-    } else {
-        edgeColor = baseEdgeColor
-        highlightColor = baseEdgeColor
-        edgeWidth = 4f
-    }
-
-    // Compute the path using the configured router
-    val startPoint = Offset(startX, startY)
-    val endPoint = Offset(endX, endY)
-    val routedPath = router.computeRoute(startPoint, endPoint)
-    val path = routedPath.path
-
-    // Draw the path - use animated interweaving segments for highlighted wires
-    if (isConnectedToSelected) {
-        val segmentLength = 20f  // Length of each colored segment
-        // Animate phase: negative to flow from output to input
-        val animatedPhase = -segmentTime * segmentLength * 2
-
-        // Draw base color segments (dashed)
-        drawPath(
-            path = path,
-            color = edgeColor,
-            style = Stroke(
-                width = edgeWidth,
-                pathEffect = PathEffect.dashPathEffect(
-                    intervals = floatArrayOf(segmentLength, segmentLength),
-                    phase = animatedPhase
-                )
-            )
-        )
-
-        // Draw highlight color segments (offset by segmentLength to interweave)
-        drawPath(
-            path = path,
-            color = highlightColor,
-            style = Stroke(
-                width = edgeWidth,
-                pathEffect = PathEffect.dashPathEffect(
-                    intervals = floatArrayOf(segmentLength, segmentLength),
-                    phase = animatedPhase + segmentLength
-                )
-            )
-        )
-    } else {
-        // Non-highlighted: solid color
-        drawPath(
-            path = path,
-            color = edgeColor,
-            style = Stroke(width = edgeWidth)
-        )
-    }
-
-    // Draw small circle at connection points (use highlight color when selected)
-    val endpointColor = if (isConnectedToSelected) highlightColor else edgeColor
-    drawCircle(
-        color = endpointColor,
-        radius = 8f,
-        center = Offset(startX, startY)
-    )
-    drawCircle(
-        color = endpointColor,
-        radius = 8f,
-        center = Offset(endX, endY)
-    )
-}
-
-/**
- * Draw a group container.
- * Groups are semi-transparent rectangles with titles.
- */
-private fun DrawScope.drawGroup(
-    group: RenderedGroup,
-    colors: CanvasColors,
-    alpha: Float = 1f,
-    showEditIcon: Boolean = false,
-    editIconDrawable: Drawable? = null
-) {
-    val groupColor = colors.groupColor
-
-    val cornerRadius = 16f
-    val fontSize = WorkflowLayoutEngine.GROUP_HEADER_HEIGHT
-    val drawableAlpha = (alpha * 255).toInt()
-
-    // Draw semi-transparent background (0.15 base alpha * fade alpha)
-    drawRoundRect(
-        color = groupColor.copy(alpha = 0.15f * alpha),
-        topLeft = Offset(group.x, group.y),
-        size = Size(group.width, group.height),
-        cornerRadius = CornerRadius(cornerRadius)
-    )
-
-    // Draw border (0.6 base alpha * fade alpha)
-    drawRoundRect(
-        color = groupColor.copy(alpha = 0.6f * alpha),
-        topLeft = Offset(group.x, group.y),
-        size = Size(group.width, group.height),
-        cornerRadius = CornerRadius(cornerRadius),
-        style = Stroke(width = 3f)
-    )
-
-    // Draw title text and edit icon
-    drawContext.canvas.nativeCanvas.apply {
-        val titleColorArgb = groupColor.copy(alpha = alpha).toArgb()
-        val titlePaint = android.graphics.Paint().apply {
-            color = titleColorArgb
-            textSize = fontSize
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            isAntiAlias = true
-        }
-        // Match node vertical positioning: title baseline at y + 12 + fontSize
-        val titleY = group.y + 12f + fontSize
-        drawText(group.title, group.x + 16f, titleY, titlePaint)
-
-        // Draw edit icon in top-right corner (same as nodes) when in edit mode
-        if (showEditIcon && editIconDrawable != null) {
-            val iconSize = 40
-            val iconLeft = (group.x + group.width - 48f).toInt()
-            val iconTop = (group.y + 12f).toInt()
-
-            val iconCopy = editIconDrawable.mutate().constantState?.newDrawable()?.mutate()
-            if (iconCopy != null) {
-                DrawableCompat.setTint(iconCopy, titleColorArgb)
-                iconCopy.alpha = drawableAlpha
-                iconCopy.setBounds(iconLeft, iconTop, iconLeft + iconSize, iconTop + iconSize)
-                iconCopy.draw(this)
-            }
-        }
-    }
-}
-
-/**
- * Scale a socket position around the node's center when the node is being dragged.
- * Used to ensure socket indicators and edge endpoints scale with the node body.
- */
-private fun scaleSocketPosition(
-    node: WorkflowNode,
-    socketX: Float,
-    socketY: Float,
-    draggingNodeId: String?,
-    dragScale: Float
-): Offset {
-    if (node.id != draggingNodeId || dragScale == 1f) {
-        return Offset(socketX, socketY)
-    }
-    val cx = node.x + node.width / 2
-    val cy = node.y + node.height / 2
-    return Offset(
-        cx + dragScale * (socketX - cx),
-        cy + dragScale * (socketY - cy)
-    )
-}
-
-/**
- * Draw a markdown note.
- * Notes look like nodes but with distinct amber/gold colors.
- * Uses TextMeasurer for markdown-formatted content with word wrapping.
- * Measures actual height and updates note.height for layout consistency.
- */
-private fun DrawScope.drawNote(
-    note: WorkflowNote,
-    colors: CanvasColors,
-    alpha: Float = 1f,
-    isSelected: Boolean = false,
-    showEditIcon: Boolean = false,
-    editIconDrawable: Drawable? = null,
-    textMeasurer: TextMeasurer? = null,
-    density: androidx.compose.ui.unit.Density? = null
-) {
-    // Helper to apply alpha to a color
-    fun Color.withAlpha() = this.copy(alpha = this.alpha * alpha)
-
-    // Select colors based on theme - sticky note style with single color
-    val noteColor = (if (colors.isDarkTheme) NoteColors.NoteDark else NoteColors.NoteLight).withAlpha()
-    val textColor = (if (colors.isDarkTheme) NoteColors.TextDark else NoteColors.TextLight).withAlpha()
-    val noteBorderColor = (if (colors.isDarkTheme) NoteColors.BorderDark else NoteColors.BorderLight).withAlpha()
-    val drawableAlpha = (alpha * 255).toInt()
-
-    val cornerRadius = 16f
-    val headerHeight = WorkflowLayoutEngine.NODE_HEADER_HEIGHT
-    val contentPadding = 16f
-
-    // Measure text and calculate actual height
-    var effectiveHeight = note.height
-    var textLayoutResult: androidx.compose.ui.text.TextLayoutResult? = null
-
-    if (textMeasurer != null && density != null) {
-        val contentWidth = (note.width - contentPadding * 2).toInt()
-
-        // Convert pixel sizes to sp (20f pixels = same as node text)
-        val fontSizeSp = with(density) { 20f.toSp() }
-        val lineHeightSp = with(density) { 24f.toSp() }
-
-        // Parse markdown to AnnotatedString
-        val codeBackgroundColor = noteBorderColor.copy(alpha = noteBorderColor.alpha * 0.4f)
-        val annotatedContent = MarkdownParser.parse(
-            markdown = note.content,
-            codeBackgroundColor = codeBackgroundColor,
-            baseFontSize = fontSizeSp
-        )
-
-        // Measure text with constraints
-        textLayoutResult = textMeasurer.measure(
-            text = annotatedContent,
-            style = TextStyle(
-                color = textColor,
-                fontSize = fontSizeSp,
-                lineHeight = lineHeightSp
-            ),
-            constraints = Constraints(maxWidth = contentWidth)
-        )
-
-        // Calculate actual height from measured content
-        val measuredHeight = headerHeight + contentPadding * 2 + textLayoutResult.size.height
-        effectiveHeight = measuredHeight
-
-        // Update note model for layout consistency
-        if (note.height != effectiveHeight) {
-            note.height = effectiveHeight
-        }
-    }
-
-    // Draw single-color sticky note background
-    drawRoundRect(
-        color = noteColor,
-        topLeft = Offset(note.x, note.y),
-        size = Size(note.width, effectiveHeight),
-        cornerRadius = CornerRadius(cornerRadius)
-    )
-
-    // Border
-    val borderWidth = if (isSelected) 6f else 3f
-    val borderColor = if (isSelected) colors.selectedBorder.withAlpha() else noteBorderColor
-    drawRoundRect(
-        color = borderColor,
-        topLeft = Offset(note.x, note.y),
-        size = Size(note.width, effectiveHeight),
-        cornerRadius = CornerRadius(cornerRadius),
-        style = Stroke(width = borderWidth)
-    )
-
-    // Draw title using native canvas
-    val textColorArgb = textColor.toArgb()
-    drawContext.canvas.nativeCanvas.apply {
-        val titleMaxWidth = if (showEditIcon) note.width - 104f else note.width - 32f
-        val titlePaint = android.graphics.Paint().apply {
-            color = textColorArgb
-            textSize = 24f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            isAntiAlias = true
-        }
-        val title = truncateText(note.title, titleMaxWidth, titlePaint)
-        drawText(title, note.x + 16f, note.y + 40f, titlePaint)
-
-        // Draw edit icon when in edit mode
-        if (showEditIcon && editIconDrawable != null) {
-            val iconSize = 40
-            val iconLeft = (note.x + note.width - 48f).toInt()
-            val iconTop = (note.y + 12f).toInt()
-
-            val iconCopy = editIconDrawable.mutate().constantState?.newDrawable()?.mutate()
-            if (iconCopy != null) {
-                DrawableCompat.setTint(iconCopy, textColorArgb)
-                iconCopy.alpha = drawableAlpha
-                iconCopy.setBounds(iconLeft, iconTop, iconLeft + iconSize, iconTop + iconSize)
-                iconCopy.draw(this)
-            }
-        }
-    }
-
-    // Draw markdown content with alpha
-    if (textLayoutResult != null) {
-        drawText(
-            textLayoutResult = textLayoutResult,
-            topLeft = Offset(note.x + contentPadding, note.y + headerHeight + contentPadding),
-            alpha = alpha
-        )
-    } else {
-        // Fallback: Draw content using native canvas (no markdown formatting)
-        drawContext.canvas.nativeCanvas.apply {
-            val contentPaint = android.graphics.Paint().apply {
-                color = textColorArgb
-                textSize = 20f
-                isAntiAlias = true
-            }
-
-            val lineHeight = WorkflowLayoutEngine.NOTE_LINE_HEIGHT
-            val lines = note.content.lines()
-
-            var contentY = note.y + headerHeight + 28f
-            for (line in lines) {
-                val truncatedLine = truncateText(line, note.width - 32f, contentPaint)
-                drawText(truncatedLine, note.x + 16f, contentY, contentPaint)
-                contentY += lineHeight
-            }
-        }
-    }
-}
-
-/**
- * Calculate a point along a cubic Bezier curve at parameter t (0-1).
- */
-private fun cubicBezierPoint(
-    start: Offset,
-    control1: Offset,
-    control2: Offset,
-    end: Offset,
-    t: Float
-): Offset {
-    val u = 1 - t
-    val tt = t * t
-    val uu = u * u
-    val uuu = uu * u
-    val ttt = tt * t
-
-    return Offset(
-        x = uuu * start.x + 3 * uu * t * control1.x + 3 * u * tt * control2.x + ttt * end.x,
-        y = uuu * start.y + 3 * uu * t * control1.y + 3 * u * tt * control2.y + ttt * end.y
-    )
-}
-
-/**
- * Approximate the arc length of a cubic Bezier curve by sampling.
- */
-private fun approximateBezierLength(
-    start: Offset,
-    control1: Offset,
-    control2: Offset,
-    end: Offset,
-    samples: Int = 30
-): Float {
-    var length = 0f
-    var prevPoint = start
-    for (i in 1..samples) {
-        val t = i.toFloat() / samples
-        val point = cubicBezierPoint(start, control1, control2, end, t)
-        length += (point - prevPoint).getDistance()
-        prevPoint = point
-    }
-    return length
-}
-
-/**
- * Find the point on a Bezier curve at a given arc length distance from the start.
- * Returns null if distance exceeds curve length.
- */
-private fun pointAtArcLength(
-    start: Offset,
-    control1: Offset,
-    control2: Offset,
-    end: Offset,
-    targetDistance: Float,
-    samples: Int = 30
-): Offset? {
-    if (targetDistance <= 0f) return start
-
-    var accumulatedDistance = 0f
-    var prevPoint = start
-
-    for (i in 1..samples) {
-        val t = i.toFloat() / samples
-        val point = cubicBezierPoint(start, control1, control2, end, t)
-        val segmentLength = (point - prevPoint).getDistance()
-
-        if (accumulatedDistance + segmentLength >= targetDistance) {
-            // Interpolate within this segment for smooth positioning
-            val remaining = targetDistance - accumulatedDistance
-            val fraction = remaining / segmentLength
-            return Offset(
-                prevPoint.x + (point.x - prevPoint.x) * fraction,
-                prevPoint.y + (point.y - prevPoint.y) * fraction
-            )
-        }
-
-        accumulatedDistance += segmentLength
-        prevPoint = point
-    }
-
-    // Distance exceeds curve length
-    return null
-}
-
-/**
- * Calculate the Y position for a specific input on a node
- */
-private fun calculateInputY(node: WorkflowNode, inputName: String): Float {
-    val headerHeight = WorkflowLayoutEngine.NODE_HEADER_HEIGHT
-    val inputIndex = node.inputs.keys.indexOf(inputName)
-    return if (inputIndex >= 0) {
-        headerHeight + 20f + (inputIndex * WorkflowLayoutEngine.INPUT_ROW_HEIGHT)
-    } else {
-        node.height / 2
-    }
-}
-
-/**
- * Calculate the Y offset for an output slot based on its index.
- * Outputs are positioned after literal inputs.
- */
-private fun calculateOutputY(node: WorkflowNode, outputIndex: Int): Float {
-    val headerHeight = WorkflowLayoutEngine.NODE_HEADER_HEIGHT
-    // Count literal inputs to know where outputs start
-    val literalInputCount = node.inputs.count { (_, value) -> value is InputValue.Literal }
-    // Outputs start after literal inputs
-    return headerHeight + 20f + (literalInputCount * WorkflowLayoutEngine.INPUT_ROW_HEIGHT) +
-            (outputIndex * WorkflowLayoutEngine.INPUT_ROW_HEIGHT)
-}
-
-
-/**
- * Truncate text to fit within a given width
- */
-private fun truncateText(text: String, maxWidth: Float, paint: Paint): String {
-    if (paint.measureText(text) <= maxWidth) return text
-
-    var truncated = text
-    while (truncated.isNotEmpty() && paint.measureText("$truncated...") > maxWidth) {
-        truncated = truncated.dropLast(1)
-    }
-    return if (truncated.isEmpty()) "..." else "$truncated..."
-}
-
-/**
- * Format an input value for display.
- * Template placeholders like {{clip_name}} are converted to UI display names.
- * Also shows "UI: X" label for fields that are mapped in the original workflow,
- * even if the current value is a literal (e.g., saved edit replaced placeholder).
- */
-private fun formatInputValue(
-    value: Any,
-    nodeId: String,
-    inputName: String,
-    mappedFields: Map<Pair<String, String>, String>,
-    uiFieldPrefix: String,
-    displayNameResolver: (String) -> String
-): String {
-    return when (value) {
-        is String -> {
-            // Check for template pattern {{placeholder_name}}
-            val templateRegex = Regex("""\{\{(\w+)\}\}""")
-            val match = templateRegex.matchEntire(value)
-            if (match != null) {
-                // Extract placeholder name and get display name using resolver
-                val placeholderName = match.groupValues[1]
-                val displayName = displayNameResolver(placeholderName)
-                uiFieldPrefix.format(displayName)
-            } else {
-                // Check if this field is mapped in the original workflow
-                val mappedPlaceholder = mappedFields[Pair(nodeId, inputName)]
-                if (mappedPlaceholder != null) {
-                    // Show "UI: X" label for mapped field even with literal value
-                    val displayName = displayNameResolver(mappedPlaceholder)
-                    uiFieldPrefix.format(displayName)
-                } else if (value.length > 20) {
-                    "\"${value.take(17)}...\""
-                } else {
-                    "\"$value\""
-                }
-            }
-        }
-
-        is Number -> {
-            // Check if this field is mapped in the original workflow
-            val mappedPlaceholder = mappedFields[Pair(nodeId, inputName)]
-            if (mappedPlaceholder != null) {
-                val displayName = displayNameResolver(mappedPlaceholder)
-                uiFieldPrefix.format(displayName)
-            } else {
-                value.toString()
-            }
-        }
-        is Boolean -> value.toString()
-        else -> value.toString().take(20)
-    }
-}
-
-/**
- * Compare two values for equality, handling numeric type mismatches.
- * For example, 8.0 (Double) and 8 (Int) should be considered equal.
- */
-private fun valuesEqual(a: Any?, b: Any?, type: String?): Boolean {
-    if (a == b) return true
-    if (a == null || b == null) return false
-
-    return when (type) {
-        "INT" -> {
-            val aInt = when (a) {
-                is Number -> a.toInt()
-                is String -> a.toIntOrNull()
-                else -> null
-            }
-            val bInt = when (b) {
-                is Number -> b.toInt()
-                is String -> b.toIntOrNull()
-                else -> null
-            }
-            aInt != null && bInt != null && aInt == bInt
-        }
-        "FLOAT" -> {
-            val aFloat = when (a) {
-                is Number -> a.toDouble()
-                is String -> a.toDoubleOrNull()
-                else -> null
-            }
-            val bFloat = when (b) {
-                is Number -> b.toDouble()
-                is String -> b.toDoubleOrNull()
-                else -> null
-            }
-            aFloat != null && bFloat != null && aFloat == bFloat
-        }
-        else -> a == b
-    }
-}
-
-/**
- * Blend two ARGB colors together.
- * @param color1 First color (ARGB int)
- * @param color2 Second color (ARGB int)
- * @param ratio Blend ratio (0.0 = all color1, 1.0 = all color2)
- * @return Blended color as ARGB int
- */
-private fun blendColors(color1: Int, color2: Int, ratio: Float): Int {
-    val inverseRatio = 1f - ratio
-    val a = (android.graphics.Color.alpha(color1) * inverseRatio + android.graphics.Color.alpha(color2) * ratio).toInt()
-    val r = (android.graphics.Color.red(color1) * inverseRatio + android.graphics.Color.red(color2) * ratio).toInt()
-    val g = (android.graphics.Color.green(color1) * inverseRatio + android.graphics.Color.green(color2) * ratio).toInt()
-    val b = (android.graphics.Color.blue(color1) * inverseRatio + android.graphics.Color.blue(color2) * ratio).toInt()
-    return android.graphics.Color.argb(a, r, g, b)
-}
-
-/**
- * Find an output slot at the given graph coordinates.
- * Returns the SlotPosition if found within the hit radius, null otherwise.
- */
-private fun findOutputSlotAt(
-    graphX: Float,
-    graphY: Float,
-    nodes: List<WorkflowNode>,
-    slotHitRadius: Float
-): SlotPosition? {
-    for (node in nodes) {
-        // Output slots are on the right side of the node
-        val outputX = node.x + node.width
-
-        // Check each output at its correct Y position
-        node.outputs.forEachIndexed { outputIndex, output ->
-            val headerHeight = WorkflowLayoutEngine.NODE_HEADER_HEIGHT
-            val literalInputCount = node.inputs.count { (_, v) -> v is InputValue.Literal }
-            val outputY = node.y + headerHeight + 20f +
-                    (literalInputCount * WorkflowLayoutEngine.INPUT_ROW_HEIGHT) +
-                    (outputIndex * WorkflowLayoutEngine.INPUT_ROW_HEIGHT)
-
-            val dx = graphX - outputX
-            val dy = graphY - outputY
-            if (dx * dx + dy * dy <= slotHitRadius * slotHitRadius) {
-                return SlotPosition(
-                    nodeId = node.id,
-                    slotName = output.name,
-                    isOutput = true,
-                    outputIndex = outputIndex,
-                    center = Offset(outputX, outputY),
-                    slotType = output.type
-                )
-            }
-        }
-    }
-    return null
-}
-
-/**
- * Find an input slot at the given graph coordinates.
- * Only returns connection-type inputs (Connection or UnconnectedSlot).
- * Returns the SlotPosition if found within the hit radius, null otherwise.
- */
-private fun findInputSlotAt(
-    graphX: Float,
-    graphY: Float,
-    nodes: List<WorkflowNode>,
-    slotHitRadius: Float,
-    nodeDefinitions: Map<String, NodeTypeDefinition>
-): SlotPosition? {
-    for (node in nodes) {
-        // Input slots are on the left side of the node
-        val inputX = node.x
-        var inputIndex = 0
-
-        for ((inputName, inputValue) in node.inputs) {
-            // Only check connection-type inputs
-            val isConnectionInput = inputValue is InputValue.Connection ||
-                inputValue is InputValue.UnconnectedSlot
-
-            if (isConnectionInput) {
-                val headerHeight = WorkflowLayoutEngine.NODE_HEADER_HEIGHT
-                val inputY = node.y + headerHeight + 20f +
-                    (inputIndex * WorkflowLayoutEngine.INPUT_ROW_HEIGHT)
-
-                val dx = graphX - inputX
-                val dy = graphY - inputY
-                if (dx * dx + dy * dy <= slotHitRadius * slotHitRadius) {
-                    // Resolve slot type - for connected inputs, look up from node definition
-                    val slotType = when (inputValue) {
-                        is InputValue.UnconnectedSlot -> inputValue.slotType
-                        is InputValue.Connection -> {
-                            nodeDefinitions[node.classType]?.inputs
-                                ?.find { it.name == inputName }?.type
-                        }
-                        else -> null
-                    }
-                    return SlotPosition(
-                        nodeId = node.id,
-                        slotName = inputName,
-                        isOutput = false,
-                        outputIndex = 0,
-                        center = Offset(inputX, inputY),
-                        slotType = slotType
-                    )
-                }
-            }
-            inputIndex++
-        }
-    }
-    return null
 }

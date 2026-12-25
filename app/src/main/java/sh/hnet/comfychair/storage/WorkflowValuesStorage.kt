@@ -33,24 +33,6 @@ class WorkflowValuesStorage(context: Context) {
     }
 
     /**
-     * Delete saved values for a specific workflow on a specific server.
-     */
-    fun deleteValues(serverId: String, workflowId: String) {
-        prefs.edit().remove(keyFor(serverId, workflowId)).apply()
-    }
-
-    /**
-     * Delete all saved values for a specific server.
-     */
-    fun deleteValuesForServer(serverId: String) {
-        val prefix = "${serverId}_"
-        val keysToRemove = prefs.all.keys.filter { it.startsWith(prefix) }
-        val editor = prefs.edit()
-        keysToRemove.forEach { editor.remove(it) }
-        editor.apply()
-    }
-
-    /**
      * Clear all saved workflow values.
      * Called when user restores defaults.
      */
@@ -75,28 +57,6 @@ class WorkflowValuesStorage(context: Context) {
             val updated = values.copy(negativePrompt = "")
             prefs.edit().putString(key, WorkflowValues.toJson(updated)).apply()
         }
-    }
-
-    /**
-     * Get all workflow values for a specific server.
-     * Returns a map of workflowId to WorkflowValues.
-     */
-    fun getAllValuesForServer(serverId: String): Map<String, WorkflowValues> {
-        val prefix = "${serverId}_"
-        val result = mutableMapOf<String, WorkflowValues>()
-        for ((key, value) in prefs.all) {
-            if (key.startsWith(prefix) && value is String) {
-                val workflowId = key.removePrefix(prefix)
-                try {
-                    WorkflowValues.fromJson(value)?.let {
-                        result[workflowId] = it
-                    }
-                } catch (_: Exception) {
-                    // Skip invalid entries
-                }
-            }
-        }
-        return result
     }
 
     private fun keyFor(serverId: String, workflowId: String): String = "${serverId}_$workflowId"

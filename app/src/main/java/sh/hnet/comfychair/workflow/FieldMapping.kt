@@ -48,10 +48,6 @@ data class FieldMappingState(
 
     /** True if this is a required field that must be mapped */
     val isRequiredField: Boolean = field.isRequired
-
-    /** True if candidates exist but selection was cleared (node stolen by another field) */
-    val needsRemapping: Boolean
-        get() = candidates.isNotEmpty() && selectedCandidateIndex < 0
 }
 
 /**
@@ -65,31 +61,9 @@ data class WorkflowMappingState(
     val allRequiredFieldsMapped: Boolean
         get() = fieldMappings.filter { it.isRequiredField }.all { it.isMapped }
 
-    /** True if ALL fields (required AND optional) are mapped */
-    val allFieldsMapped: Boolean
-        get() = fieldMappings.all { it.isMapped }
-
     /** List of unmapped REQUIRED fields (for error display) */
     val unmappedRequiredFields: List<RequiredField>
         get() = fieldMappings.filter { it.isRequiredField && !it.isMapped }.map { it.field }
-
-    /** List of unmapped optional fields */
-    val unmappedOptionalFields: List<RequiredField>
-        get() = fieldMappings.filter { !it.isRequiredField && !it.isMapped }.map { it.field }
-
-    /** List of all unmapped fields (backwards compatibility) */
-    val unmappedFields: List<RequiredField>
-        get() = fieldMappings.filter { !it.isMapped }.map { it.field }
-
-    /** Get the set of field keys that are mapped */
-    fun getMappedFieldKeys(): Set<String> {
-        return fieldMappings.filter { it.isMapped }.map { it.field.fieldKey }.toSet()
-    }
-
-    /** Check if a specific field is mapped */
-    fun isFieldMapped(fieldKey: String): Boolean {
-        return fieldMappings.find { it.field.fieldKey == fieldKey }?.isMapped ?: false
-    }
 
     /**
      * Serialize to JSON for passing via Intent.
@@ -219,15 +193,6 @@ data class PendingWorkflowUpload(
             }
         }
     }
-}
-
-/**
- * Result of node availability validation against the server.
- */
-sealed class NodeValidationResult {
-    object Success : NodeValidationResult()
-    data class MissingNodes(val missing: List<String>) : NodeValidationResult()
-    data class ParseError(val message: String) : NodeValidationResult()
 }
 
 /**

@@ -41,25 +41,10 @@ internal object LoraInjectionUtils {
             val modelConsumers = findModelConsumers(nodes, modelSourceId)
             if (modelConsumers.isEmpty()) return workflowJson
 
-            // Generate unique node IDs for LoRA nodes
-            var nextNodeId = generateUniqueNodeId(nodes)
-
-            // Track the current model source (starts with original, updates as we chain)
-            var currentModelSource = modelSourceId
-            val loraNodeIds = mutableListOf<String>()
-
-            // Create LoRA nodes in chain
-            for (lora in loraChain) {
-                val loraNodeId = nextNodeId.toString()
-                val loraNode = createLoraNode(lora.name, lora.strength, currentModelSource, 0)
-                nodes.put(loraNodeId, loraNode)
-                loraNodeIds.add(loraNodeId)
-                currentModelSource = loraNodeId
-                nextNodeId++
-            }
+            // Create LoRA nodes in chain after the original model source
+            val lastLoraId = appendLoraChain(nodes, loraChain, modelSourceId)
 
             // Update all original model consumers to reference the last LoRA's output
-            val lastLoraId = loraNodeIds.last()
             for ((consumerId, inputKey) in modelConsumers) {
                 val consumerNode = nodes.optJSONObject(consumerId) ?: continue
                 val inputs = consumerNode.optJSONObject("inputs") ?: continue
@@ -101,28 +86,14 @@ internal object LoraInjectionUtils {
             val (existingLoraId, modelSamplingId) = findVideoLoraChainEnd(nodes, isHighNoise)
                 ?: return workflowJson
 
-            // Generate unique node IDs
-            var nextNodeId = generateUniqueNodeId(nodes)
-
-            // Track the current model source (starts with existing LoRA output)
-            var currentModelSource = existingLoraId
-            val loraNodeIds = mutableListOf<String>()
-
-            // Create additional LoRA nodes in chain
-            for (lora in additionalLoraChain) {
-                val loraNodeId = nextNodeId.toString()
-                val loraNode = createLoraNode(lora.name, lora.strength, currentModelSource, 0)
-                nodes.put(loraNodeId, loraNode)
-                loraNodeIds.add(loraNodeId)
-                currentModelSource = loraNodeId
-                nextNodeId++
-            }
+            // Create additional LoRA nodes in chain after the existing LoRA output
+            val lastLoraId = appendLoraChain(nodes, additionalLoraChain, existingLoraId)
 
             // Update ModelSamplingSD3 to reference the last additional LoRA
             val modelSamplingNode = nodes.optJSONObject(modelSamplingId)
             val modelSamplingInputs = modelSamplingNode?.optJSONObject("inputs")
             modelSamplingInputs?.put("model", JSONArray().apply {
-                put(loraNodeIds.last())
+                put(lastLoraId)
                 put(0)
             })
 
@@ -130,6 +101,26 @@ internal object LoraInjectionUtils {
         } catch (e: Exception) {
             return workflowJson
         }
+    }
+
+    /**
+     * Append a chain of LoraLoaderModelOnly nodes (with fresh unique IDs) starting from
+     * [modelSourceId]. [loraChain] must not be empty.
+     *
+     * @return The node ID of the last LoRA node in the chain
+     */
+    private fun appendLoraChain(nodes: JSONObject, loraChain: List<LoraSelection>, modelSourceId: String): String {
+        var nextNodeId = generateUniqueNodeId(nodes)
+        // Track the current model source (starts with the given source, updates as we chain)
+        var currentModelSource = modelSourceId
+        for (lora in loraChain) {
+            val loraNodeId = nextNodeId.toString()
+            val loraNode = createLoraNode(lora.name, lora.strength, currentModelSource, 0)
+            nodes.put(loraNodeId, loraNode)
+            currentModelSource = loraNodeId
+            nextNodeId++
+        }
+        return currentModelSource
     }
 
     /**

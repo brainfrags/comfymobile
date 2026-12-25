@@ -112,13 +112,6 @@ class PromptPresetViewModel : ViewModel() {
     }
 
     /**
-     * Clear all tag filters.
-     */
-    fun clearTagFilters() {
-        _uiState.update { it.copy(selectedTags = emptySet()) }
-    }
-
-    /**
      * Toggle the favorites-only filter.
      */
     fun onToggleFavoritesFilter() {

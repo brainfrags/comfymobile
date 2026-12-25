@@ -86,7 +86,6 @@ class MediaViewerActivity : ComponentActivity() {
         const val EXTRA_PORT = "port"
         const val EXTRA_GALLERY_ITEMS_JSON = "gallery_items_json"
         const val EXTRA_INITIAL_INDEX = "initial_index"
-        const val EXTRA_START_SLIDESHOW = "start_slideshow"
         const val EXTRA_IS_TRASH = "is_trash"
 
         // Single mode extras
@@ -110,7 +109,6 @@ class MediaViewerActivity : ComponentActivity() {
             port: Int,
             items: List<MediaViewerItem>,
             initialIndex: Int,
-            startSlideshow: Boolean = false,
             isTrash: Boolean = false
         ): Intent {
             return Intent(context, MediaViewerActivity::class.java).apply {
@@ -120,7 +118,6 @@ class MediaViewerActivity : ComponentActivity() {
                 // In memory, not as an extra (see ViewerItemsHolder)
                 ViewerItemsHolder.put(items)
                 putExtra(EXTRA_INITIAL_INDEX, initialIndex)
-                putExtra(EXTRA_START_SLIDESHOW, startSlideshow)
                 putExtra(EXTRA_IS_TRASH, isTrash)
             }
         }
@@ -144,17 +141,24 @@ class MediaViewerActivity : ComponentActivity() {
             subfolder: String?,
             type: String?
         ): Intent {
-            val items = GalleryRepository.getInstance().galleryItems.value.map {
-                MediaViewerItem(it.promptId, it.filename, it.subfolder, it.type, it.isVideo, it.index)
-            }
-            val found = if (filename.isNullOrEmpty()) -1 else items.indexOfFirst {
+            // One page per image (the gallery grid shows them the same way)
+            val items = GalleryRepository.getInstance().galleryItems.value
+                .distinctBy { it.key }
+                .map { MediaViewerItem(it.promptId, it.filename, it.subfolder, it.type, it.isVideo, it.index) }
+            val exact = if (filename.isNullOrEmpty()) -1 else items.indexOfFirst {
                 it.filename == filename && (subfolder == null || it.subfolder == subfolder)
             }
+            // Not at that path any more (e.g. moved into the selected album folder after it was
+            // generated): the newest item with that name. Without this the preview was shown as
+            // an extra page in front of the same image.
+            val found = if (exact >= 0 || filename.isNullOrEmpty()) exact
+            else items.indexOfFirst { it.filename == filename }
             if (found >= 0 || bitmap == null) {
                 // Show the preview bitmap right away instead of waiting for the full image
-                if (found >= 0 && bitmap != null) {
+                // (only for an exact match: a same-named older file must not get this picture)
+                if (exact >= 0 && bitmap != null) {
                     MediaCache.putBitmap(
-                        MediaCacheKey(items[found].promptId, items[found].filename),
+                        MediaCacheKey(items[exact].promptId, items[exact].filename),
                         bitmap,
                         PriorityLruCache.PRIORITY_CURRENT
                     )
@@ -299,7 +303,6 @@ class MediaViewerActivity : ComponentActivity() {
         val port = intent.getIntExtra(EXTRA_PORT, 8188)
         val itemsJson = intent.getStringExtra(EXTRA_GALLERY_ITEMS_JSON)
         val initialIndex = intent.getIntExtra(EXTRA_INITIAL_INDEX, 0)
-        val startSlideshow = intent.getBooleanExtra(EXTRA_START_SLIDESHOW, false)
         val isTrash = intent.getBooleanExtra(EXTRA_IS_TRASH, false)
 
         val items = itemsJson?.let { MediaViewerItem.listFromJson(it) } ?: ViewerItemsHolder.get()
@@ -316,7 +319,6 @@ class MediaViewerActivity : ComponentActivity() {
             mode = ViewerMode.GALLERY,
             items = items,
             initialIndex = initialIndex,
-            startSlideshow = startSlideshow,
             isTrash = isTrash
         )
     }

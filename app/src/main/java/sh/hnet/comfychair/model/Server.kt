@@ -60,9 +60,4 @@ data class Server(
             put("authType", authType.name)
         }
     }
-
-    /**
-     * Get display string for connection (hostname:port).
-     */
-    fun getConnectionString(): String = "$hostname:$port"
 }
